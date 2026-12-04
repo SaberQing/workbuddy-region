@@ -109,43 +109,16 @@ export const REGION_DELTA = {
 };
 
 /**
- * productFeatures 差异表：22 个键，两版取值不同。
- * 这是「手机远程连接」能不能用的真正门控所在，也是本项目存在的原因。
+ * productFeatures 不在这张表里 —— 也不该写。
  *
- * 国内版缺 MobileConnectAppOnly / Disable* 三个键时走默认分支，
- * 解析结果等于「允许小程序连接」；国际版显式置 true 则只允许 App。
+ * 客户端的 `CloudProductManager` 会从 <endpoint>/v3/config 拉取完整产品配置，
+ * 覆盖本地 productFeatures（缓存在 ~/.workbuddy-ai/cache/acc-product-config-v3-*.json）。
+ * 实测：云端下发 142 个键 / 本地 131 个 / 其中 70 个取值不同 ——
+ * 开关的权威在服务端，本地那份只是首次启动、尚未联网时的兜底，写了也会被覆盖。
+ *
+ * 代价：厂商新增或改名区域开关时，本工具不会感知。
+ * doctor.mjs 会并排显示「本地 vs 云端」的实际取值，用来看出偏移。
  */
-export const FEATURE_DELTA = {
-  // ── 渠道：国际版有 Slack/Telegram/Discord，国内版有微信客服 ──────────
-  ChannelDiscord: { ai: true, cn: false },
-  ChannelSlack: { ai: true, cn: false },
-  ChannelTelegram: { ai: true, cn: false },
-  ChannelWechatKf: { ai: false, cn: true },
-
-  // ── 手机连接：四个键决定走不走微信小程序 / 企微 bot 通道 ─────────────
-  MobileConnectAppOnly: { ai: true, cn: null },
-  DisableWechatMiniProgramIntegration: { ai: false, cn: null },
-  DisableAutomationWechatMiniProgramPush: { ai: true, cn: null },
-  DisableWecomBotIntegration: { ai: true, cn: null },
-
-  // ── 腾讯国内产品入口 ─────────────────────────────────────────────────
-  DisableYuanbaoSearchEntry: { ai: true, cn: false },
-  EnableArdot: { ai: false, cn: true },
-  ImaKnowledge: { ai: false, cn: true },
-  TencentDocsKnowledge: { ai: false, cn: true },
-  TencentLexiangKnowledge: { ai: false, cn: true },
-  TencentNetDriveKnowledge: { ai: false, cn: true },
-  gaokaoEnabled: { ai: false, cn: true },
-
-  // ── 展示与本地化 ─────────────────────────────────────────────────────
-  InternationalChangelog: { ai: true, cn: false },
-  EnableFrenchLocale: { ai: true, cn: false },
-  EnableIndonesianLocale: { ai: true, cn: false },
-  EnableJapaneseLocale: { ai: true, cn: false },
-  EnableKoreanLocale: { ai: true, cn: false },
-  EnablePortugueseLocale: { ai: true, cn: false },
-  EnableTraditionalChineseLocale: { ai: true, cn: false },
-};
 
 /**
  * 各区域对应的更新检查 URL 模板。

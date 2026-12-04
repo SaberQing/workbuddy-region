@@ -6,6 +6,9 @@ param(
     # 界面语言：zh | en。留空则用首次选择保存的语言。
     [string]$Lang,
 
+    # 配置目录。留空则从 product.json 推导（测试时用它钉死）。
+    [string]$CfgDir,
+
     [switch]$SelfTest
 )
 
@@ -53,22 +56,97 @@ if (-not $script:UiLang) {
 }
 $T = Get-UiText $script:UiLang
 
-function Find-AppDir {
-    $cands = @()
-    if ($env:WORKBUDDY_HOME) { $cands += $env:WORKBUDDY_HOME }
+# WorkBuddy 5.12.x 把 resources/ 挪进了 versions/<ver>/，产品身份也从
+# WorkBuddyAI 换成了 WorkBuddy。两种布局都要认，目录名不写死。
+function Get-SearchRoots {
+    $r = @()
+    if ($env:WORKBUDDY_HOME) { $r += $env:WORKBUDDY_HOME }
     foreach ($d in 'C', 'D', 'E', 'F') {
         foreach ($n in 'WorkBuddyAI', 'WorkBuddy') {
-            $cands += "${d}:\$n"
-            $cands += "${d}:\Program Files\$n"
+            $r += "${d}:\$n"
+            $r += "${d}:\Program Files\$n"
+            $r += "${d}:\Program Files (x86)\$n"
         }
     }
-    foreach ($c in $cands) {
-        if (Test-Path (Join-Path $c 'resources\app.asar.unpacked\cli\product.json')) { return $c }
+    if ($env:LOCALAPPDATA) {
+        foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { $r += (Join-Path $env:LOCALAPPDATA "Programs\$n") }
+    }
+    $bases = @('C:\', 'D:\', 'E:\', 'F:\')
+    foreach ($d in 'C', 'D', 'E', 'F') {
+        $bases += "${d}:\Program Files"
+        $bases += "${d}:\Program Files (x86)"
+    }
+    if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs') }
+    foreach ($b in $bases) {
+        try {
+            foreach ($it in (Get-ChildItem -LiteralPath $b -Directory -Filter 'WorkBuddy*' -ErrorAction Stop)) { $r += $it.FullName }
+        } catch { }
+    }
+    return @($r | Select-Object -Unique)
+}
+
+function Get-ProductJsonUnder([string]$root) {
+    $out = @()
+    $flat = Join-Path $root 'resources\app.asar.unpacked\cli\product.json'
+    if (Test-Path -LiteralPath $flat) { $out += $flat }
+    $vd = Join-Path $root 'versions'
+    if (Test-Path -LiteralPath $vd) {
+        try {
+            foreach ($v in (Get-ChildItem -LiteralPath $vd -Directory -ErrorAction Stop)) {
+                $p = Join-Path $v.FullName 'resources\app.asar.unpacked\cli\product.json'
+                if (Test-Path -LiteralPath $p) { $out += $p }
+            }
+        } catch { }
+    }
+    return @($out)
+}
+
+function Get-VersionKey([string]$p) {
+    $m = [regex]::Match($p, '(?i)[\\/]versions[\\/]([^\\/]+)[\\/]')
+    if ($m.Success) { try { return [version]$m.Groups[1].Value } catch { } }
+    return [version]'0.0.0'
+}
+
+function Find-AppDir {
+    $hits = @()
+    foreach ($r in (Get-SearchRoots)) { $hits += (Get-ProductJsonUnder $r) }
+    if (-not $hits) { return $null }
+    return @($hits | Sort-Object { Get-VersionKey $_ } -Descending | Select-Object -First 1)[0]
+}
+
+function Read-AppDirFromUser {
+    for ($i = 0; $i -lt 3; $i++) {
+        Write-Host ''
+        Write-Host $T.ask_appdir -ForegroundColor Yellow
+        $raw = Read-Host '  >'
+        if ($null -eq $raw) { return $null }
+        $p = $raw.Trim().Trim('"').Trim("'").Trim()
+        if ($p -eq '') { return $null }
+        if ($p.StartsWith('\\?\')) { $p = $p.Substring(4) }
+        $p = $p.TrimEnd('\')
+        if (Test-Path -LiteralPath $p) {
+            if ($p -match '(?i)product\.json$') { return $p }
+            $found = @(Get-ProductJsonUnder $p)
+            $self = Join-Path $p 'resources\app.asar.unpacked\cli\product.json'
+            if (Test-Path -LiteralPath $self) { $found += $self }
+            if ($found.Count -gt 0) { return @($found | Sort-Object { Get-VersionKey $_ } -Descending | Select-Object -First 1)[0] }
+        }
+        Write-Host $T.bad_appdir -ForegroundColor Red
     }
     return $null
 }
 
+  # -AppDir 允许传安装根目录、versions/<ver> 目录、cli 目录或 product.json 本身
+  if ($AppDir -and (Test-Path -LiteralPath $AppDir) -and -not ($AppDir -match '(?i)product\.json$')) {
+    $pre = @(Get-ProductJsonUnder $AppDir)
+    if (-not $pre) {
+      $self = Join-Path $AppDir 'resources\app.asar.unpacked\cli\product.json'
+      if (Test-Path -LiteralPath $self) { $pre += $self }
+    }
+    if ($pre.Count -gt 0) { $AppDir = @($pre | Sort-Object { Get-VersionKey $_ } -Descending | Select-Object -First 1)[0] }
+  }
 if (-not $AppDir) { $AppDir = Find-AppDir }
+if (-not $AppDir -and -not $SelfTest) { $AppDir = Read-AppDirFromUser }
 if (-not $AppDir) {
     Write-Host ''
     Write-Host $T.no_install -ForegroundColor Red
@@ -83,30 +161,46 @@ if (-not $AppDir) {
     Write-Host $T.hint_env_menu
     Write-Host $T.hint_sig
     Write-Host ''
-    Read-Host $T.enter_exit | Out-Null
+    if (-not $SelfTest) { Read-Host $T.enter_exit | Out-Null }
     exit 2
 }
 
-$Root       = $AppDir
-$CliDir     = Join-Path $Root 'resources\app.asar.unpacked\cli'
-$Live       = Join-Path $CliDir 'product.json'
+$Live       = $AppDir
+$CliDir     = [System.IO.Path]::GetDirectoryName($Live)
+# cli -> app.asar.unpacked -> resources -> (versions/<ver> 或 安装根)
+$Root       = $CliDir
+for ($i = 0; $i -lt 3; $i++) { $Root = [System.IO.Path]::GetDirectoryName($Root) }
+if (([System.IO.Path]::GetFileName($Root)) -match '^\d') { $Root = [System.IO.Path]::GetDirectoryName($Root) }
 $ProfDir    = $PSScriptRoot
-# 数据目录名由 product.json 决定，别写死 .workbuddy-ai
-$_cfgName   = '.workbuddy-ai'
+# 运行时不一定落在 dataFolderName 指的目录（5.12.3 实测在 .workbuddy-ai），
+# 按候选逐个探，优先选真正带 cache 子目录的那个。
+$_cfg = $null
 if (Test-Path $Live) {
-    try {
-        $_cfg = Get-Content -Raw -Encoding UTF8 $Live | ConvertFrom-Json
-        if ($_cfg.config.customUserDataDir) { $_cfgName = $_cfg.config.customUserDataDir }
-        elseif ($_cfg.dataFolderName) { $_cfgName = $_cfg.dataFolderName }
-    } catch { }
+    try { $_cfg = Get-Content -Raw -Encoding UTF8 $Live | ConvertFrom-Json } catch { }
 }
-$ConfigDir  = Join-Path $env:USERPROFILE $_cfgName
-$CacheDir   = Join-Path $ConfigDir 'cache'
+$_cfgNames = @()
+if ($_cfg -and $_cfg.config -and $_cfg.config.customUserDataDir) { $_cfgNames += $_cfg.config.customUserDataDir }
+if ($_cfg -and $_cfg.dataFolderName) { $_cfgNames += $_cfg.dataFolderName }
+    $_cfgNames += '.workbuddy-ai'
+    $_cfgNames += '.workbuddy'
+$_cfgDirs = @()
+foreach ($_n in ($_cfgNames | Select-Object -Unique)) {
+    $_p = Join-Path $env:USERPROFILE $_n
+    if (Test-Path -LiteralPath $_p) { $_cfgDirs += $_p }
+}
+$ConfigDir = $null
+foreach ($_p in $_cfgDirs) { if (Test-Path -LiteralPath (Join-Path $_p 'cache')) { $ConfigDir = $_p; break } }
+if (-not $ConfigDir -and $_cfgDirs.Count -gt 0) { $ConfigDir = $_cfgDirs[0] }
+if (-not $ConfigDir) { $ConfigDir = Join-Path $env:USERPROFILE '.workbuddy-ai' }
+if ($CfgDir) { $ConfigDir = $CfgDir }
+    $CacheDir   = Join-Path $ConfigDir 'cache'
 $UpdateFile = Join-Path $CacheDir 'update-endpoint.json'
 $AuthDir    = Join-Path $env:LOCALAPPDATA 'CodeBuddyExtension\Data\Public\auth'
-$Exe        = Join-Path $Root 'WorkBuddyAI.exe'
-if (-not (Test-Path $Exe)) { $Exe = Join-Path $Root 'WorkBuddy.exe' }
-$ProcNames  = @('WorkBuddyAI', 'WorkBuddy', 'workbuddy-editor-sdk-supervisor')
+$VerDir = if ($Live -match '(?i)^(.*[\\/]versions[\\/][^\\/]+)[\\/]') { $matches[1] } else { $Root }
+$Exe = Join-Path $Root 'WorkBuddy.exe'
+if (-not (Test-Path -LiteralPath $Exe)) { $Exe = Join-Path $Root 'WorkBuddyAI.exe' }
+if (-not (Test-Path -LiteralPath $Exe)) { $Exe = Join-Path $VerDir 'WorkBuddy-app.exe' }
+$ProcNames  = @('WorkBuddy-app', 'WorkBuddyAI', 'WorkBuddy', 'workbuddy-editor-sdk-supervisor')
 
 $NameCn = @{ cn = $T.r_cn; ai = $T.r_ai; unknown = $T.r_unknown; missing = $T.r_missing }
 $NameEn = @{ cn = 'CN'; ai = 'AI'; unknown = '???'; missing = 'MISSING' }
@@ -217,8 +311,23 @@ function Show-Menu {
 function Write-LiveFrom([string]$Src) {
     # 先写同目录 .tmp 再原子改名，避免切换途中窗口被关掉留下半截文件
     $tmp = $Live + '.tmp'
-    Copy-Item -LiteralPath $Src -Destination $tmp -Force
+    # models 用云端清单覆盖：配置档的 models 属于派生它的那个区域，
+    # 切到另一区域后那些模型名在目标服务端可能不存在（选了会一直转圈等回复）。
+    $mergeScript = Join-Path $ProfDir 'merge-models.mjs'
+    $mergeOut = $null
+    if (Test-Path -LiteralPath $mergeScript) {
+        try {
+            $ep = (Get-Content -LiteralPath $Src -Raw -Encoding UTF8 | ConvertFrom-Json).endpoint
+            $mergeOut = & node $mergeScript --profile $Src --out $tmp --cache-dir $CacheDir --endpoint $ep 2>&1
+        } catch { $mergeOut = $null }
+    }
+    if (-not (Test-Path -LiteralPath $tmp)) { Copy-Item -LiteralPath $Src -Destination $tmp -Force }
     Move-Item -LiteralPath $tmp -Destination $Live -Force
+    if ("$mergeOut" -match "CLOUD\s+(\d+)") {
+        Write-Host ('  ' + ($T.sw_models_cloud -f $Matches[1])) -ForegroundColor DarkGray
+    } else {
+        Write-Host ('  ' + $T.sw_models_local) -ForegroundColor DarkGray
+    }
 }
 
 function Start-AppDetached {
@@ -251,7 +360,7 @@ function Start-AppDetached {
     # 最多等 6 秒，确认主进程真的出现在进程表里
     for ($i = 0; $i -lt 12; $i++) {
         Start-Sleep -Milliseconds 500
-        $p = @(Get-Process -Name 'WorkBuddyAI' -ErrorAction SilentlyContinue)
+        $p = @(Get-Process -Name 'WorkBuddy-app','WorkBuddyAI','WorkBuddy' -ErrorAction SilentlyContinue)
         if ($p.Count -gt 0) { return $true }
     }
     return $false

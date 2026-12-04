@@ -14,7 +14,7 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PS1 = ['locale.ps1', 'menu.ps1', 'switch.ps1'];
-const MJS = ['build-profiles.mjs', 'doctor.mjs', 'region-delta.mjs', 'tools/verify.mjs'];
+const MJS = ['build-profiles.mjs', 'doctor.mjs', 'merge-models.mjs', 'region-delta.mjs', 'tools/verify.mjs'];
 
 let failed = 0;
 const ok = (m) => console.log(`  \u2713 ${m}`);

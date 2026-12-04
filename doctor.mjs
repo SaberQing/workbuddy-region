@@ -11,7 +11,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REGION_DELTA, FEATURE_DELTA, detectRegion } from './region-delta.mjs';
+import { REGION_DELTA, detectRegion } from './region-delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REL = path.join('app.asar.unpacked', 'cli', 'product.json');
@@ -24,32 +24,67 @@ const flag = (n) => {
 
 function candidateRoots() {
   const list = [];
-  if (process.env.WORKBUDDY_HOME) list.push(process.env.WORKBUDDY_HOME);
+  const push = (p) => { if (p && !list.includes(p)) list.push(p); };
+  if (process.env.WORKBUDDY_HOME) push(process.env.WORKBUDDY_HOME);
   if (process.platform === 'win32') {
-    for (const d of ['C:', 'D:', 'E:', 'F:']) {
-      for (const n of ['WorkBuddyAI', 'WorkBuddy']) {
-        list.push(path.join(`${d}${path.sep}`, n));
-        list.push(path.join(`${d}${path.sep}`, 'Program Files', n));
+    const drives = ['C:', 'D:', 'E:', 'F:'];
+    for (const drv of drives) {
+      const base = `${drv}${path.sep}`;
+      for (const name of ['WorkBuddyAI', 'WorkBuddy']) {
+        push(path.join(base, name));
+        push(path.join(base, 'Program Files', name));
+        push(path.join(base, 'Program Files (x86)', name));
       }
     }
+    const lad = process.env.LOCALAPPDATA;
+    if (lad) for (const name of ['WorkBuddyAI', 'WorkBuddy']) push(path.join(lad, 'Programs', name));
+    const scan = (dir) => {
+      let ents;
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of ents) if (e.isDirectory() && /^WorkBuddy/i.test(e.name)) push(path.join(dir, e.name));
+    };
+    for (const drv of drives) {
+      const base = `${drv}${path.sep}`;
+      scan(base); scan(path.join(base, 'Program Files')); scan(path.join(base, 'Program Files (x86)'));
+    }
+    if (lad) scan(path.join(lad, 'Programs'));
   } else if (process.platform === 'darwin') {
-    list.push('/Applications/WorkBuddy.app', '/Applications/WorkBuddyAI.app');
+    push('/Applications/WorkBuddy.app'); push('/Applications/WorkBuddyAI.app');
   } else {
-    list.push(path.join(process.env.HOME ?? '', '.local', 'share', 'WorkBuddy'), '/opt/WorkBuddy');
+    push(path.join(process.env.HOME ?? '', '.local', 'share', 'WorkBuddy')); push('/opt/WorkBuddy');
   }
   return list;
 }
 
-function resolveLive(hint) {
-  for (const root of hint ? [hint] : candidateRoots()) {
-    for (const p of [
-      path.join(root, 'resources', REL),
-      path.join(root, 'Contents', 'Resources', REL),
-    ]) {
-      try { if (fs.statSync(p).isFile()) return { root, live: p }; } catch { /* next */ }
+function candidatesUnder(root) {
+  const out = [path.join(root, 'resources', REL), path.join(root, 'Contents', 'Resources', REL)];
+  for (const vdir of [path.join(root, 'versions'), path.join(root, 'Contents', 'versions')]) {
+    let names;
+    try { names = fs.readdirSync(vdir); } catch { continue; }
+    for (const name of names) {
+      out.push(path.join(vdir, name, 'resources', REL));
+      out.push(path.join(vdir, name, 'Resources', REL));
     }
   }
-  return null;
+  return out;
+}
+
+const versionOf = (p) => (p.match(/[\\/](?:versions|Versions)[\\/]([^\\/]+)[\\/]/)?.[1] ?? '');
+
+function resolveLive(hint) {
+  if (hint && /product\.json$/i.test(hint)) {
+    try { if (fs.statSync(hint).isFile()) return { root: path.dirname(path.dirname(path.dirname(path.dirname(hint)))), live: hint }; } catch { /* 往下走 */ }
+  }
+  const hits = [];
+  const roots = hint ? [hint] : candidateRoots();
+  for (const root of roots) {
+    for (const p of candidatesUnder(root)) {
+      try { if (fs.statSync(p).isFile()) hits.push({ root, live: p }); } catch { /* next */ }
+    }
+  }
+  if (!hits.length) return null;
+  hits.sort((x, y) => versionOf(y.live).localeCompare(versionOf(x.live), undefined, { numeric: true }));
+  return hits[0];
 }
 
 const found = resolveLive(flag('app-dir'));
@@ -108,13 +143,30 @@ if (cfg.updates?.startupForceAutoUpdate) {
   ok('未启用强制自动更新');
 }
 
-const cfgDir = path.join(
-  process.env.USERPROFILE ?? process.env.HOME ?? '',
-  cfg.config?.customUserDataDir ?? cfg.dataFolderName ?? '.workbuddy',
-);
-const updateFile = path.join(cfgDir, 'cache', 'update-endpoint.json');
+// dataFolderName 不等于运行时的实际落点：5.12.3 写的是 .workbuddy，
+// 但 binaries/plugins/cache 仍在 .workbuddy-ai（历史遗留）。两个都查。
+const home = process.env.USERPROFILE ?? process.env.HOME ?? '';
+const cfgCandidates = [...new Set([
+  cfg.config?.customUserDataDir,
+  cfg.dataFolderName,
+  '.workbuddy-ai',
+  '.workbuddy',
+].filter(Boolean).map((n) => path.join(home, n)))];
+const existingCfg = cfgCandidates.filter((p) => { try { return fs.statSync(p).isDirectory(); } catch { return false; } });
+if (existingCfg.length > 1) {
+  console.log(`实际目录   ${existingCfg.map((p) => path.basename(p)).join(' + ')}  ← dataFolderName 不决定运行时落点`);
+}
+const cfgDir = existingCfg.find((p) => { try { return fs.statSync(path.join(p, 'cache')).isDirectory(); } catch { return false; } })
+  ?? existingCfg[0] ?? path.join(home, '.workbuddy');
+
+// 更新端点缓存：任一目录里有就算数
 let cachedEp = null;
-try { cachedEp = JSON.parse(fs.readFileSync(updateFile, 'utf8')).endpoint; } catch { /* 未生成 */ }
+for (const cd0 of existingCfg) {
+  try {
+    cachedEp = JSON.parse(fs.readFileSync(path.join(cd0, 'cache', 'update-endpoint.json'), 'utf8')).endpoint;
+    break;
+  } catch { /* 下一个 */ }
+}
 if (cachedEp) {
   if (cachedEp === expectedEp) ok(`update-endpoint.json 已同步 (${cachedEp})`);
   else wn(`update-endpoint.json 还是 ${cachedEp}，应为 ${expectedEp} —— 下次切换时会纠正`);
@@ -122,41 +174,67 @@ if (cachedEp) {
   wn('update-endpoint.json 尚未生成（首次运行后出现）');
 }
 
-// 服务端下发的产品配置缓存（切区后应清掉，否则首屏显示对方区域内容）
-try {
-  const spill = fs.readdirSync(path.join(cfgDir, 'cache')).filter((f) => /^acc-product-config-v3-.*\.json$/.test(f));
-  if (spill.length) wn(`cache 里有 ${spill.length} 个 acc-product-config 缓存，切区后应清理`);
-  else ok('无残留的服务端配置缓存');
-} catch { /* cache 目录不存在 */ }
+// 服务端下发的产品配置缓存：切区后应清掉，否则首屏会显示对方区域内容
+let spillCount = 0;
+for (const cd0 of existingCfg) {
+  try {
+    spillCount += fs.readdirSync(path.join(cd0, 'cache')).filter((f) => /^acc-product-config-v3-.*\.json$/.test(f)).length;
+  } catch { /* 没有 cache */ }
+}
+if (spillCount) wn(`cache 里有 ${spillCount} 个 acc-product-config 缓存，切区后应清理`);
+else ok('无残留的服务端配置缓存');
 
-// ── 3. 手机远程连接门控 ───────────────────────────────────────────────────
-console.log('\n手机远程连接门控：');
+// ── 3. 手机连接相关开关（本地 vs 云端下发）──────────────────────────────
+// 权威在服务端：客户端会从 <endpoint>/v3/config 拉完整 productFeatures 覆盖本地，
+// 缓存在 cache/acc-product-config-v3-*.json。这里只并排显示，不判定为问题。
+console.log('\n手机连接相关开关（本地 vs 云端下发）：');
 const pf = cfg.productFeatures ?? {};
-const gate = [
-  ['MobileConnectAppOnly', FEATURE_DELTA.MobileConnectAppOnly],
-  ['DisableWechatMiniProgramIntegration', FEATURE_DELTA.DisableWechatMiniProgramIntegration],
-  ['DisableAutomationWechatMiniProgramPush', FEATURE_DELTA.DisableAutomationWechatMiniProgramPush],
-  ['DisableWecomBotIntegration', FEATURE_DELTA.DisableWecomBotIntegration],
-  ['ChannelWechatKf', FEATURE_DELTA.ChannelWechatKf],
+
+let cloud = null;
+try {
+  const cd = path.join(cfgDir, 'cache');
+  let best = null;
+  for (const f of fs.readdirSync(cd)) {
+    if (!/^acc-product-config-v3-.*\.json$/.test(f)) continue;
+    const p = path.join(cd, f);
+    const st = fs.statSync(p);
+    if (!best || st.mtimeMs > best.mtimeMs) best = { p, st };
+  }
+  if (best) cloud = JSON.parse(fs.readFileSync(best.p, 'utf8'));
+} catch { /* 没有缓存 */ }
+const cpf = cloud?.productFeatures ?? null;
+
+const gateKeys = [
+  'MobileConnectAppOnly',
+  'DisableWechatMiniProgramIntegration',
+  'DisableAutomationWechatMiniProgramPush',
+  'DisableWecomBotIntegration',
+  'ChannelWechatKf',
+  'Claw',
+  'EnableClawChannelControl',
+  'RemoteDeviceSwitch',
+  'RemoteDesktop',
+  'EnableWecomAibotCustomWsUrl',
 ];
-for (const [key, pair] of gate) {
-  const has = Object.prototype.hasOwnProperty.call(pf, key);
-  const val = has ? JSON.stringify(pf[key]) : '(缺省)';
-  const cn = pair.cn === null ? '(缺省)' : JSON.stringify(pair.cn);
-  console.log(`  ${key.padEnd(38)} = ${String(val).padEnd(10)} 国内版应为 ${cn}`);
+const fmt = (o, k) => (o && Object.prototype.hasOwnProperty.call(o, k) ? String(o[k]).padEnd(8) : '(缺省)  ');
+// 只显示两侧实际值：本地是兜底，云端才是联网后生效的那份。
+for (const key of gateKeys) {
+  const mark = cloud && Object.prototype.hasOwnProperty.call(cpf ?? {}, key) && fmt(pf, key) !== fmt(cpf, key) ? '  ← 两侧不一致' : '';
+  console.log(`  ${key.padEnd(38)} 本地=${fmt(pf, key)}云端=${fmt(cpf, key)}${mark}`);
 }
 
-if (pf.MobileConnectAppOnly === true) {
-  no('MobileConnectAppOnly=true：只允许官方 App 连接，微信小程序通道被挡');
+if (!cloud) {
+  wn('还没有服务端配置缓存（未联网启动过）—— 此时本地值就是实际生效值');
 } else {
-  ok('未限制为仅 App 连接');
+  const inCloud = Object.keys(cpf ?? {});
+  const onlyLocal = Object.keys(pf).filter((k) => !inCloud.includes(k));
+  const onlyCloud = inCloud.filter((k) => !Object.prototype.hasOwnProperty.call(pf, k));
+  console.log(`\n  productFeatures：本地 ${Object.keys(pf).length} 键，云端 ${inCloud.length} 键`);
+  if (onlyCloud.length) console.log(`  云端独有 ${onlyCloud.length} 个（本地缺省，联网后由云端补上）`);
+  if (onlyLocal.length) console.log(`  本地独有 ${onlyLocal.length} 个（云端未下发，可能是本版新增）`);
 }
-for (const key of ['DisableWechatMiniProgramIntegration', 'DisableAutomationWechatMiniProgramPush', 'DisableWecomBotIntegration']) {
-  if (pf[key] === true) no(`${key}=true：该通道被显式关闭`);
-}
-if (isOversea) {
-  wn('当前是国际版：手机端走 .cn 服务端发现桌面，国际版接不上');
-}
+
+if (isOversea) wn('当前是国际版：若手机 App 是国内版，可能发现不了这台桌面端');
 
 // ── 4. 登录态 ─────────────────────────────────────────────────────────────
 const authDir = path.join(process.env.LOCALAPPDATA ?? path.join(process.env.HOME ?? '', 'AppData', 'Local'),

@@ -64,6 +64,54 @@ flowchart LR
 
 **切回去不用重新登录。**
 
+### 只改六组结构字段
+
+本地 `product.json` 里有 130 多个 `productFeatures` 开关，但**权威不在本地**。客户端启动后会请求 `<endpoint>/v3/config`，拿到服务端的完整产品配置并覆盖本地那份，缓存在 `~/.workbuddy-*/cache/acc-product-config-v3-*.json`。
+
+实测（5.12.3）：云端下发 142 个键、本地 131 个、其中 70 个取值不同。典型例子是 `ChannelWechatKf` —— 本地 `false`、云端 `true`，而手机确实连上了，说明生效的是云端那份。
+
+所以这个工具只写六组结构字段：
+
+| 字段 | 作用 |
+|---|---|
+| `endpoint` / `stagingEndpoint` | API 与更新检查的域名 |
+| `officialEndpoints` | 域名白名单（登录跳转、外链） |
+| `isOversea` | 唯一硬开关：为 `true` 时强制走 staging 且渲染国际皮肤 |
+| `authentication.{id,type,attributes}` | 认证方式与登录态文件名 |
+| `config.turingSdk.channelId` | 统计渠道号 |
+
+`productFeatures` 一个都不碰 —— 写了也会被云端覆盖，纯属噪音。代价是：厂商新增或改名区域开关时，本工具不会感知。
+
+### 模型清单跟着云端走
+
+配置档里的 `models` 属于派生它的那个区域。切到另一区域后，那些模型名在目标服务端可能根本不存在 —— 现象是选完模型一直「思考中」，永远等不到回答。
+
+切换时脚本会去 `<数据目录>/cache/acc-product-config-v3-*.json` 里找与目标 `endpoint` 匹配的那份云端配置，用它的 `models` 覆盖，并打印：
+
+```
+  [ok]   已用云端模型清单覆盖（35 个）
+```
+
+第一次进入某个区域时缓存里可能还没有对方的清单，这时会打印「缓存里没有本区域的模型清单，沿用配置档的 models」。让应用启动一次（登录后它会拉一次 `/v3/config`），再切换一次即可自动对齐。
+
+`merge-models.mjs` 也能单独跑：
+
+```bash
+node merge-models.mjs --profile product.ai.json --out product.ai.merged.json \
+  --cache-dir "C:/Users/<你>/.workbuddy-ai/cache" --endpoint https://www.workbuddy.ai
+```
+
+### 安装目录与版本布局
+
+5.12.x 起 `resources/` 被挪进了 `versions/<版本号>/`，主程序也从 `WorkBuddyAI.exe` 换成了 `WorkBuddy.exe` + `versions/<ver>/WorkBuddy-app.exe`。工具两种布局都认，探测顺序：
+
+1. `WORKBUDDY_HOME` 环境变量
+2. `-AppDir` 参数 —— 可传安装根目录、`versions/<ver>` 目录、`cli` 目录或 `product.json` 本身
+3. 自动探测：`C/D/E/F` 盘根、`Program Files`、`Program Files (x86)`、`%LOCALAPPDATA%\Programs`，外加 `WorkBuddy*` 通配
+4. 都没找到时，交互式终端会直接问你要路径（可粘贴），最多 3 次
+
+多个版本共存时按版本号取最高的那个。
+
 ## 快速开始
 
 需要 Node.js 18+ 与 PowerShell 5.1+。
@@ -128,6 +176,14 @@ node build-profiles.mjs --models-from cn-product.json   # 可选：合并国内�
 .\switch.ps1 -Region ai          # 切回国际版
 .\switch.ps1 -Region cn -AppDir "D:\WorkBuddyAI"
 ```
+| 参数 | 说明 |
+|---|---|
+| `-Region cn\|ai` | 必填，目标区域 |
+| `-AppDir <路径>` | 安装目录。可传安装根、`versions/<ver>`、`cli` 目录或 `product.json` 本身；留空则自动探测 |
+| `-CfgDir <路径>` | 配置目录（放 `cache/` 的那个）。留空则从 `product.json` 推导；**测试时用它钉死**，免得写到你真实的 `~/.workbuddy-*` |
+| `-AuthDir <路径>` | 登录态目录，默认 `%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth` |
+| `-Lang zh\|en` | 临时覆盖界面语言，不写 `lang.txt` |
+
 
 脚本做的事，按顺序：
 
@@ -218,9 +274,16 @@ node doctor.mjs
 7. **备份会累积。** 每次切换产生一份约 380 KB 的 `product.json.bak-*`。清理：
 
    ```powershell
-   Get-ChildItem 'D:\WorkBuddyAI\resources\app.asar.unpacked\cli\product.json.bak-*' |
-     Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -Force
+   # 路径随版本布局变，用 -Recurse 找（5.12.x 起在 versions/<ver>/resources 下）
+   Get-ChildItem 'D:\WorkBuddyAI' -Recurse -Filter 'product.json.bak-*' -File |
+     Sort-Object LastWriteTime -Descending | Select-Object -Skip 2 | Remove-Item -Force
    ```
+
+8. **厂商改名或新增区域开关时，本工具不会感知。** 它只写六组结构字段，不碰 `productFeatures`。如果哪天腾讯把手机连接的门控键改了名，切换仍会显示成功，但手机上连不上。`node doctor.mjs` 会并排列出「本地值 / 云端值」，两侧不一致时标 `← 两侧不一致`——这是唯一的预警手段。
+9. **5.12.x 起 `dataFolderName` 不再决定运行时落点。** 它写着 `.workbuddy`，但二进制（260 MB+）和 userData 实际仍在 `~/.workbuddy-ai`。所以本工具**不改这个字段**——改了既不省空间，还可能让日志与运行时分裂。
+
+
+10. **切到新区域后第一次启动，插件初始化可能失败。** 现象是对着对话框说话一直转圈、没有任何回复，`~/.workbuddy/logs/main.log` 里出现 `Failed to initialize plugins` / `daemon unavailable`。原因是插件市场与扩展声明还是旧区域的，要先拉一次新区域的云端配置才能对齐。**完全退出（含托盘）再启动一次就恢复**，第二次启动会读缓存里的新配置。
 
 ## 回滚
 

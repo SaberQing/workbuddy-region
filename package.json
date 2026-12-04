@@ -21,13 +21,15 @@
     "docs/",
     "README.md",
     "README.en.md",
-    "LICENSE"
+    "LICENSE",
+    "merge-models.mjs"
   ],
   "scripts": {
     "build": "node build-profiles.mjs",
     "check": "node doctor.mjs",
     "verify": "node tools/verify.mjs",
-    "menu": "powershell -NoProfile -ExecutionPolicy Bypass -File ./switch-menu.cmd"
+    "menu": "powershell -NoProfile -ExecutionPolicy Bypass -File ./switch-menu.cmd",
+    "merge-models": "node merge-models.mjs"
   },
   "keywords": [
     "workbuddy",

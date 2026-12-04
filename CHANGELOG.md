@@ -2,6 +2,32 @@
 
 本项目遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)。
 
+## 未发布
+
+### 破坏性变更
+
+- `region-delta.mjs` 不再导出 `FEATURE_REFERENCE`，也不再写任何 `productFeatures` 键。
+  实测云端 `/v3/config` 会下发 142 个键并覆盖本地那份（本地 131 个、70 个取值不同），
+  写本地纯属噪音。切区后功能开关以服务端为准。
+
+### 新增
+
+- 支持 WorkBuddy 5.12.x 的 `versions/<版本号>/resources` 布局，多版本共存时取最高版本
+- 自动探测补上 `Program Files (x86)`、`%LOCALAPPDATA%\\Programs` 与 `WorkBuddy*` 通配
+- 探测不到安装目录时，交互式终端直接询问路径（可粘贴，自动清引号 / `\\\\?\\` 前缀 / 尾部反斜杠）
+- `-AppDir` 现在接受安装根、`versions/<ver>`、`cli` 目录或 `product.json` 本身
+- 新增 `-CfgDir` 参数，可显式钉死配置目录（测试隔离必需）
+- `doctor.mjs` 改为并排显示「本地 vs 云端」的开关实际值，两侧不一致时标注
+- `merge-models.mjs` —— 切换时用云端下发的模型清单覆盖配置档的 `models`（配置档的模型属于派生它的那个区域，换区后模型名在目标服务端可能不存在）
+
+### 已修复
+
+- `switch.ps1` 的进程检查漏了 5.12.x 的 `WorkBuddy-app`，应用还在跑却报「进程已全部退出」
+- `switch.ps1` 备份与写入提示重复拼接文件名，显示成 `product.json.bak-product.json.bak-…`
+- 配置目录推导只看 `dataFolderName`，在 5.12.3 上找不到真实缓存目录
+- `menu.ps1` 启动应用后轮询进程只匹配旧名 `WorkBuddyAI`，5.12.x 上程序已起来却提示「6 秒内没等到」
+- 切到国际版后选模型一直「思考中」：配置档带的是国内版 58 个模型名，而国际版云端只有 35 个（没有 `deepseek-v4-pro`）。现在切换时按目标 `endpoint` 从 `cache/acc-product-config-v3-*.json` 取云端清单覆盖
+
 ## [1.0.0] — 2026-12-04
 
 首个公开版本。基于 WorkBuddy 5.11.7.44923190（Windows x64）实测。

@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { REGION_DELTA, FEATURE_DELTA, detectRegion } from './region-delta.mjs';
+import { REGION_DELTA, detectRegion } from './region-delta.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const REL = path.join('app.asar.unpacked', 'cli', 'product.json');
@@ -32,41 +32,86 @@ if (has('help') || has('h')) {
 }
 
 // ── 定位安装目录 ──────────────────────────────────────────────────────────
+// WorkBuddy 5.12.x 把 resources/ 挪进了 versions/<ver>/，产品身份也从
+// WorkBuddyAI 换成了 WorkBuddy。两种布局都要认，目录名也不能写死。
 function candidateRoots() {
   const list = [];
-  if (process.env.WORKBUDDY_HOME) list.push(process.env.WORKBUDDY_HOME);
+  const push = (p) => { if (p && !list.includes(p)) list.push(p); };
+
+  if (process.env.WORKBUDDY_HOME) push(process.env.WORKBUDDY_HOME);
+
   if (process.platform === 'win32') {
-    for (const drive of ['C:', 'D:', 'E:', 'F:']) {
+    const drives = ['C:', 'D:', 'E:', 'F:'];
+    for (const drive of drives) {
+      const d = `${drive}${path.sep}`;
       for (const name of ['WorkBuddyAI', 'WorkBuddy']) {
-        list.push(path.join(`${drive}${path.sep}`, name));
-        list.push(path.join(`${drive}${path.sep}`, 'Program Files', name));
+        push(path.join(d, name));
+        push(path.join(d, 'Program Files', name));
+        push(path.join(d, 'Program Files (x86)', name));
       }
     }
+    const lad = process.env.LOCALAPPDATA;
+    if (lad) for (const n of ['WorkBuddyAI', 'WorkBuddy']) push(path.join(lad, 'Programs', n));
+    // 通配：各盘根与两个 Program Files 下凡是以 WorkBuddy 开头的目录
+    const scan = (dir) => {
+      let ents;
+      try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+      for (const e of ents) {
+        if (e.isDirectory() && /^WorkBuddy/i.test(e.name)) push(path.join(dir, e.name));
+      }
+    };
+    for (const drive of drives) {
+      const d = `${drive}${path.sep}`;
+      scan(d);
+      scan(path.join(d, 'Program Files'));
+      scan(path.join(d, 'Program Files (x86)'));
+    }
+    if (lad) scan(path.join(lad, 'Programs'));
   } else if (process.platform === 'darwin') {
-    list.push('/Applications/WorkBuddy.app');
-    list.push('/Applications/WorkBuddyAI.app');
+    push('/Applications/WorkBuddy.app');
+    push('/Applications/WorkBuddyAI.app');
   } else {
-    list.push(path.join(process.env.HOME ?? '', '.local', 'share', 'WorkBuddy'));
-    list.push('/opt/WorkBuddy');
+    push(path.join(process.env.HOME ?? '', '.local', 'share', 'WorkBuddy'));
+    push('/opt/WorkBuddy');
   }
   return list;
 }
 
-/** @returns {string|null} 指向 product.json 的绝对路径 */
-function resolveLive(rootHint) {
-  const roots = rootHint ? [rootHint] : candidateRoots();
-  for (const root of roots) {
-    // Windows/Linux: <root>/resources/app.asar.unpacked/cli/product.json
-    const a = path.join(root, 'resources', REL);
-    // macOS: <root>/Contents/Resources/app.asar.unpacked/cli/product.json
-    const b = path.join(root, 'Contents', 'Resources', REL);
-    for (const p of [a, b]) {
-      try {
-        if (fs.statSync(p).isFile()) return p;
-      } catch { /* 继续找 */ }
+/** 某个根目录下所有可能的 product.json（扁平布局 + versions/<ver> 布局） */
+function candidatesUnder(root) {
+  const out = [
+    path.join(root, 'resources', REL),
+    path.join(root, 'Contents', 'Resources', REL),
+  ];
+  for (const vdir of [path.join(root, 'versions'), path.join(root, 'Contents', 'versions')]) {
+    let names;
+    try { names = fs.readdirSync(vdir); } catch { continue; }
+    for (const name of names) {
+      out.push(path.join(vdir, name, 'resources', REL));
+      out.push(path.join(vdir, name, 'Resources', REL));
     }
   }
-  return null;
+  return out;
+}
+
+const versionOf = (p) => (p.match(/[\\/](?:versions|Versions)[\\/]([^\\/]+)[\\/]/)?.[1] ?? '');
+
+/** @returns {string|null} 指向 product.json 的绝对路径 */
+function resolveLive(rootHint) {
+  if (rootHint && /product\.json$/i.test(rootHint)) {
+    try { if (fs.statSync(rootHint).isFile()) return rootHint; } catch { /* 往下走 */ }
+  }
+  const roots = rootHint ? [rootHint] : candidateRoots();
+  const found = [];
+  for (const root of roots) {
+    for (const p of candidatesUnder(root)) {
+      try { if (fs.statSync(p).isFile()) found.push(p); } catch { /* 继续找 */ }
+    }
+  }
+  if (!found.length) return null;
+  // 多个版本共存时取版本号最大的一份
+  found.sort((x, y) => versionOf(y).localeCompare(versionOf(x), undefined, { numeric: true }));
+  return found[0];
 }
 
 const live = resolveLive(flag('app-dir'));
@@ -132,13 +177,8 @@ function applyRegion(src, region, opts = {}) {
   // 强制自动更新会让国内 feed（版本更低）把整个安装替换掉，必须去掉
   if (out.updates) delete out.updates.startupForceAutoUpdate;
 
-  // 功能门控：只在两边都认识的键上操作，避免给旧版本塞新键
-  const pf = (out.productFeatures ??= {});
-  for (const [key, pair] of Object.entries(FEATURE_DELTA)) {
-    const target = pair[region];
-    if (target === null) delete pf[key];
-    else pf[key] = target;
-  }
+  // 功能开关不动：权威在服务端（<endpoint>/v3/config 会下发并覆盖）。
+  // 本地这份只是首次启动、尚未联网时的兜底，改它没有实际效果，反而制造噪音。
 
   // 模型清单：默认不动，服务端 /v3/config 会下发覆盖
   if (opts.models) out.models = opts.models;
@@ -194,7 +234,7 @@ const rows = [
   ['cn  isOversea', cn.isOversea],
   ['cn  auth.id', cn.authentication.id],
   ['cn  officialEndpoints', cn.officialEndpoints.length],
-  ['cn  MobileConnectAppOnly', cn.productFeatures.MobileConnectAppOnly],
+  ['cn  productFeatures 键数', Object.keys(cn.productFeatures ?? {}).length],
   ['cn  startupForceAutoUpdate', cn.updates?.startupForceAutoUpdate],
 ];
 console.log('\n自检：');

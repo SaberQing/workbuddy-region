@@ -26,6 +26,9 @@
 - **stdin EOF 导致死循环。** `Read-Host` 在非交互输入下返回 `$null`，`.Trim()` 抛错后循环回到顶部反复读 EOF。改为先判空再退出。
 - **`Clear-Host` 在重定向环境抛错。** 无句柄时报 `设置"CursorPosition"时出现异常`，包进 `try/catch`。
 
+- **桌面快捷方式一直显示 cmd 的图标，重启也不变。** `assets/icon.ico` 的 7 个条目全部用 PNG 编码。Windows Shell 只对 256×256 接受 PNG，16–128 等小尺寸必须是 32 位 BMP（DIB），否则资源管理器取 48/32 px 时读不到对应条目，直接回退到宿主 `switch-menu.cmd` 的默认图标。已改为 6 个 BMP + 256 的 PNG（合计 107,430 B）：BMP 头 `biHeight` 写成高度的 2 倍（含 AND mask）、像素 BGRA 自下而上、AND mask 全 0。
+- **改完图标桌面不刷新。** `ie4uinit.exe -show` 只重建缩略图，清不掉 `%LOCALAPPDATA%\Microsoft\Windows\Explorer\iconcache_*.db`，而桌面快捷方式的图标查找走的正是这批数据库。需停 Explorer、删掉 15 个 `iconcache_*.db`、重启 Explorer 让系统重建，桌面才会重读 ico。
+
 ### 实测记录
 
 - 国际版 → 国内版切换：`main.log` 中 `CloudProductManager` 请求从 `www.workbuddy.ai/v3/config` 变为 `www.workbuddy.cn/v3/config`，`.ai` 请求在切换后清零。

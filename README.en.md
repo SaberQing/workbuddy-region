@@ -74,6 +74,8 @@ Or use the interactive menu (Windows):
 
 The menu has six guard rails: missing profile blocks, already-in-target-region is a no-op, version drift warns, running process is refused (type `K` to force), final confirmation, and automatic rollback if the write fails.
 
+> Want a desktop entry? `assets/icon.ico` is the matching icon — point a shortcut at `switch-menu.cmd`.
+
 ## Commands
 
 ### `build-profiles.mjs`

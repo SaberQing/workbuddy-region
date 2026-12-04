@@ -1,0 +1,195 @@
+# workbuddy-region
+
+Switch the WorkBuddy desktop app between its China and international regions by patching **a single file**.
+
+No second install. No re-downloaded runtime. About 380 KB per switch, and switching back costs the same.
+
+> Tested on WorkBuddy 5.11.7.44923190 (Windows x64)
+> Status: verified end-to-end on real hardware, including mobile remote connection.
+
+---
+
+## The problem
+
+WorkBuddy desktop ships one set of code. The China and international builds share the same `app.asar`; the differences live entirely in a product config file:
+
+```
+<install dir>/resources/app.asar.unpacked/cli/product.json
+```
+
+Server endpoint, auth flow, update feed, model list, feature gates, UI language — all read from this one file.
+
+That produces a concrete failure: **the mobile app cannot reach a desktop running the international build.** The phone discovers desktops through the China backend, while the international build points at the `.ai` domain. Two backends, no path between them. To use mobile remote connection, the desktop has to go back to the China region.
+
+The official answer is installing a second client: 1.3 GB of install plus 517 MB of runtime, two logins, two update tracks.
+
+This project takes a different route: **only one file decides the region, so only replace that file.**
+
+| Approach | Extra space | Login state | Switch time |
+| --- | --- | --- | --- |
+| Second install | ~1.8 GB | sign in again | download + install |
+| This project | ~0.4 MB | both kept, neither overwritten | ~2 s |
+
+## How it works
+
+**Field-level patch, not wholesale replacement.** Region differences are data, not code. The tool only touches fields that genuinely differ — six scalar/object groups and 22 boolean switches — so everything version-specific survives an update.
+
+**Install-time identity is left alone.** `productName`, `applicationName`, `win32x64AppId`, `win32MutexName`, `deepLinkSchemes`, `dataFolderName` stay untouched. Changing them makes Windows treat it as a second product and throws away the point of reusing the existing runtime.
+
+**Each region gets its own auth id.** `workbuddy-desktop` for China, `workbuddy-desktop-ai` for international. Login files are named after that id, so both accounts coexist:
+
+```
+%LOCALAPPDATA%\CodeBuddyExtension\Data\Public\auth\
+├── workbuddy-desktop.info        ← China account
+└── workbuddy-desktop-ai.info     ← international account
+```
+
+Switching back does **not** require signing in again.
+
+## Quick start
+
+Requires Node.js 18+ and PowerShell 5.1+ (Windows).
+
+```powershell
+git clone https://github.com/SaberQing/workbuddy-region.git
+cd workbuddy-region
+
+# 1. Read the locally installed product.json, emit two region profiles
+node build-profiles.mjs
+
+# 2. Quit WorkBuddy completely (including the tray icon), then switch
+pwsh -File .\switch.ps1 -Region cn
+
+# 3. Launch WorkBuddy and verify
+node doctor.mjs
+```
+
+Or use the interactive menu (Windows):
+
+```powershell
+.\switch-menu.cmd
+```
+
+The menu has six guard rails: missing profile blocks, already-in-target-region is a no-op, version drift warns, running process is refused (type `K` to force), final confirmation, and automatic rollback if the write fails.
+
+## Commands
+
+### `build-profiles.mjs`
+
+```bash
+node build-profiles.mjs                                  # auto-detect install location
+node build-profiles.mjs --app-dir "D:\WorkBuddyAI"
+node build-profiles.mjs --check                          # report region only, write nothing
+node build-profiles.mjs --models-from cn-product.json    # optional: merge a China model list
+```
+
+Emits `product.ai.json` and `product.cn.json`. These derive from *your* installation and are **gitignored** — do not commit them.
+
+### `switch.ps1`
+
+```powershell
+.\switch.ps1 -Region cn
+.\switch.ps1 -Region ai
+.\switch.ps1 -Region cn -AppDir "D:\WorkBuddyAI"
+```
+
+In order: refuse if the app still runs → validate the profile → back up `product.json` → write `.tmp` then atomically rename → clear `acc-product-config-v3-*.json` → sync `cache/update-endpoint.json` → print auth state and effective values.
+
+### `doctor.mjs`
+
+```bash
+node doctor.mjs
+```
+
+Read-only. Checks region consistency, the update chain, the mobile-connection gates, login state, and backup hygiene. Run it before and after a switch. Exit code `0` = healthy, `1` = something needs attention.
+
+## Mobile remote connection
+
+Four `productFeatures` keys decide whether the phone can connect and over which channel:
+
+| Key | International | China | Effect |
+| --- | --- | --- | --- |
+| `MobileConnectAppOnly` | `true` | absent | China does not restrict to the official app |
+| `DisableWechatMiniProgramIntegration` | `false` | absent | China enables the WeChat mini-program channel |
+| `DisableAutomationWechatMiniProgramPush` | `true` | absent | China restores the push channel |
+| `DisableWecomBotIntegration` | `true` | absent | China enables the WeCom bot |
+| `ChannelWechatKf` | `false` | `true` | China enables WeChat customer service |
+
+The China build simply omits the first four; the default resolution path happens to mean "mini-program allowed". The international build sets them to `true`, which closes the channel.
+
+Flipping the switches is not enough on its own: the phone finds the desktop through the `.cn` backend, so `endpoint` has to move too — and moving `endpoint` drags the auth domains, update feed, and model list with it. That is why a switch touches a group of fields rather than one.
+
+After switching, "Settings → Device connections" in the app should offer the mobile connection toggle.
+
+## Known limitations
+
+1. **Runtime identity only.** Executable name, installer, shortcuts, Windows AppId, and protocol registration are fixed at install time. Not changed here, and not needed.
+2. **Model list is not swapped by default.** `models` gets overwritten by the server's `/v3/config`; the local copy is only a first-paint fallback. Pass `--models-from` if you want a China model list baked in.
+3. **Remote config can override local.** If the server pushes conflicting `productFeatures`, the server wins. You are changing the local default.
+4. **Do not click in-app update.** The China feed may be older than your local build; updating downgrades and replaces the whole install, taking `product.json` with it. Upgrade first, then re-run `switch.ps1`.
+5. **Regenerate after a major upgrade.** If `genieVersion` no longer matches the profile, the menu warns you. Re-run `node build-profiles.mjs`.
+6. **Switching interrupts sessions.** Both logins coexist, but session data shares one data directory, so context does not carry across regions.
+7. **Backups accumulate.** About 380 KB per switch. Prune with:
+
+   ```powershell
+   Get-ChildItem 'D:\WorkBuddyAI\resources\app.asar.unpacked\cli\product.json.bak-*' |
+     Sort-Object Name -Descending | Select-Object -Skip 2 | Remove-Item -Force
+   ```
+
+## Rollback
+
+Every switch backs up first and prints the path. To roll back, copy that `.bak-*` back over `product.json`. Worst case, reinstall WorkBuddy — the config returns to factory state.
+
+## Compatibility
+
+| Target | Status |
+| --- | --- |
+| Windows 10/11 x64 | ✅ verified (5.11.7.44923190) |
+| macOS | ⚠️ path detection implemented, untested |
+| Linux | ⚠️ path detection implemented, untested |
+| 5.11.x line | ✅ field table extracted from this version |
+| Other major versions | ⚠️ run `--check` first |
+
+The field table lives in `region-delta.mjs`. If the region fields ever change upstream, that is the only file to edit.
+
+### PowerShell version
+
+`switch.ps1` and `menu.ps1` are tested on both PowerShell 5.1 (bundled with Windows) and PowerShell 7.
+
+Both files are saved as **UTF-8 with BOM**. This is a hard requirement: PowerShell 5.1 interprets UTF-8 without a BOM using the system ANSI code page, which turns every Chinese string into mojibake and makes the script fail to parse — and since `switch-menu.cmd` falls back to PowerShell 5.1 when `pwsh` is absent, that fallback path is exactly what breaks first. Many editors save UTF-8 without a BOM by default, so after touching either file run:
+
+```bash
+node tools/verify.mjs
+```
+
+It checks four things: both `.ps1` files carry a BOM, every `.mjs` parses, `switch-menu.cmd` is pure ASCII (cmd reads the ANSI code page, non-ASCII turns to garbage), and no hard-coded absolute paths crept back in.
+
+## Self-check
+
+```bash
+node tools/verify.mjs            # repo health — for people changing the code
+node doctor.mjs                  # current installation — for users
+node build-profiles.mjs --check  # which region is active, writes nothing
+```
+
+`verify.mjs` is for maintainers, `doctor.mjs` is for users. They do not overlap.
+
+## Disclaimer
+
+Unofficial third-party tool. Not affiliated with, authorized by, or endorsed by Tencent.
+
+It modifies a local configuration file to change the client's runtime region setting. Doing so:
+
+- may conflict with the software's terms of service
+- may break after a client upgrade
+- may behave unexpectedly if server-side policy changes
+
+Before using it, confirm for yourself that the region you are switching to is available in your jurisdiction, that your account is valid there, and that you accept these risks.
+
+Provided under the MIT license, without warranty of any kind. The author is not liable for account issues, data loss, or service interruption arising from its use.
+
+If you simply want the China build, installing it through official channels is always the more robust option. This project targets the case where you have one installation and need to move between two region settings.
+
+## License
+
+[MIT](LICENSE)

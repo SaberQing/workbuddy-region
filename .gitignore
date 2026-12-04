@@ -1,0 +1,22 @@
+# 生成的区域配置档 —— 内含从你本机 product.json 派生的内容，别提交
+product.ai.json
+product.cn.json
+
+# 切换时产生的备份
+*.bak-*
+product.json.tmp
+
+# 临时测试目录
+_test*/
+.tmp/
+
+# Node
+node_modules/
+npm-debug.log*
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

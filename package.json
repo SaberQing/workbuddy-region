@@ -1,0 +1,39 @@
+{
+  "name": "workbuddy-region",
+  "version": "1.0.0",
+  "description": "Switch the WorkBuddy desktop app between its China and international regions by patching a single config file.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=18"
+  },
+  "bin": {
+    "workbuddy-region": "./build-profiles.mjs"
+  },
+  "files": [
+    "build-profiles.mjs",
+    "doctor.mjs",
+    "region-delta.mjs",
+    "switch.ps1",
+    "switch-menu.cmd",
+    "menu.ps1",
+    "tools/",
+    "docs/",
+    "README.md",
+    "README.en.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "node build-profiles.mjs",
+    "check": "node doctor.mjs",
+    "verify": "node tools/verify.mjs",
+    "menu": "powershell -NoProfile -ExecutionPolicy Bypass -File ./switch-menu.cmd"
+  },
+  "keywords": [
+    "workbuddy",
+    "region-switch",
+    "electron",
+    "product-config",
+    "desktop"
+  ]
+}

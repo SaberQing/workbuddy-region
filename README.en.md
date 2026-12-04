@@ -127,7 +127,7 @@ After switching, "Settings → Device connections" in the app should offer the m
 
 ## Interface language
 
-The first time you open the menu it asks which language you want, then remembers it in `lang.txt` next to the scripts (`.gitignore`d, so it never travels with the repo).
+The first time you open the menu it asks which language you want, then remembers it in `lang.txt` next to the scripts (`.gitignore`d, so it never travels with the repo). The picker itself is bilingual on purpose — it is the one screen you see *before* a language has been chosen, so both options have to be readable at once.
 
 ```
   ----------------------------------------------------------------

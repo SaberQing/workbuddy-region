@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const PS1 = ['menu.ps1', 'switch.ps1'];
+const PS1 = ['locale.ps1', 'menu.ps1', 'switch.ps1'];
 const MJS = ['build-profiles.mjs', 'doctor.mjs', 'region-delta.mjs', 'tools/verify.mjs'];
 
 let failed = 0;
@@ -60,6 +60,7 @@ for (const f of [...PS1, ...MJS.filter((x) => x !== 'tools/verify.mjs')]) {
       && !line.trimStart().startsWith('*')
       // 帮助信息里的示例路径（含占位符）不算硬编码
       && !line.includes('你的名字')
+      && !line.includes('yourname')
       && !line.includes('<安装目录>'));
   if (hits.length === 0) ok(`${f}  无硬编码路径`);
   else {
@@ -78,6 +79,22 @@ else {
     else bad(`.gitignore 没有排除 ${pat}（${why}，属于第三方版权内容，不能提交）`);
   }
 }
+
+console.log('\n界面语言');
+const loc = path.join(ROOT, 'locale.ps1');
+if (!fs.existsSync(loc)) bad('locale.ps1 不存在 —— 两个 .ps1 都靠它取文案');
+else {
+  const lt = fs.readFileSync(loc, 'utf8');
+  if (lt.includes('Get-SavedLang') && lt.includes('Save-Lang') && lt.includes('Get-UiText')) ok('locale.ps1  函数齐备');
+  else bad('locale.ps1  缺少 Get-SavedLang / Save-Lang / Get-UiText');
+  for (const f of ['menu.ps1', 'switch.ps1']) {
+    const t = fs.readFileSync(path.join(ROOT, f), 'utf8');
+    if (t.includes("'locale.ps1'")) ok(`${f}  已加载 locale.ps1`);
+    else bad(`${f}  没有 dot-source locale.ps1，运行时会报 $T 未定义`);
+  }
+}
+if (fs.readFileSync(gi, 'utf8').includes('lang.txt')) ok('.gitignore 排除 lang.txt');
+else bad('.gitignore 没有排除 lang.txt（它是本机语言偏好，不该提交）');
 
 console.log(failed === 0 ? '\n全部通过。\n' : `\n${failed} 项未通过。\n`);
 process.exit(failed === 0 ? 0 : 1);

@@ -2,6 +2,9 @@
 product.ai.json
 product.cn.json
 
+# 界面语言（本机偏好，别提交）
+lang.txt
+
 # 切换时产生的备份
 *.bak-*
 product.json.tmp

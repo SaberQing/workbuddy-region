@@ -16,10 +16,23 @@ param(
   [string]$AppDir,
 
   # 登录态目录。留空则用默认位置。
-  [string]$AuthDir
+  [string]$AuthDir,
+
+  # 界面语言：zh | en。留空则用首次选择保存的语言。
+  [string]$Lang
 )
 
 $ErrorActionPreference = 'Stop'
+
+# ── 界面语言：读首次选择保存的 lang.txt，缺失时用中文 ───────────────────────
+. (Join-Path $PSScriptRoot 'locale.ps1')
+if ($Lang) {
+    $script:UiLang = if ($Lang -like 'en*') { 'en' } else { 'zh' }
+} else {
+    $script:UiLang = Get-SavedLang
+    if (-not $script:UiLang) { $script:UiLang = 'zh' }
+}
+$T = Get-UiText $script:UiLang
 
 # ── 定位安装目录 ───────────────────────────────────────────────────────────
 function Find-AppDir {
@@ -41,17 +54,17 @@ if (-not $AppDir) {
   $AppDir = Find-AppDir
   if (-not $AppDir) {
     Write-Host ''
-    Write-Host '  未检测到 WorkBuddy 安装。' -ForegroundColor Red
+    Write-Host $T.no_install -ForegroundColor Red
     Write-Host ''
-    Write-Host '  已查找以下位置：'
+    Write-Host $T.searched
     foreach ($d in 'C', 'D', 'E', 'F') {
       foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { Write-Host "    ${d}:\$n" }
     }
     Write-Host ''
-    Write-Host '  如果你确认装过 WorkBuddy，用 -AppDir 指定安装目录：'
-    Write-Host '    .\switch.ps1 -Region cn -AppDir "C:\Users\你的名字\AppData\Local\Programs\WorkBuddy"'
-    Write-Host '  也可以设环境变量 WORKBUDDY_HOME 指向该目录。'
-    Write-Host '  安装目录的特征：里面有 WorkBuddyAI.exe（或 WorkBuddy.exe）和 resources 文件夹。'
+    Write-Host $T.hint_appdir_cmd
+    Write-Host $T.hint_usage
+    Write-Host $T.hint_env_cmd
+    Write-Host $T.hint_sig
     Write-Host ''
     exit 2
   }
@@ -61,11 +74,11 @@ $CliDir = Join-Path $AppDir 'resources\app.asar.unpacked\cli'
 $Live   = Join-Path $CliDir 'product.json'
 if (-not (Test-Path $Live)) {
   Write-Host ''
-  Write-Host "  这个目录里没有 product.json：$AppDir" -ForegroundColor Red
-  Write-Host "  期望位置：$Live"
+  Write-Host ($T.cw_no_product + $AppDir) -ForegroundColor Red
+  Write-Host ($T.cw_expected + $Live)
   Write-Host ''
-  Write-Host '  请确认 -AppDir 指的是 WorkBuddy 安装目录（含 WorkBuddyAI.exe 和 resources 文件夹的那个），'
-  Write-Host '  不是 data 目录、也不是 resources 子目录。'
+  Write-Host $T.cw_confirm_appdir
+  Write-Host $T.cw_not_data
   Write-Host ''
   exit 2
 }
@@ -79,8 +92,8 @@ $Profile = Join-Path $ProfDir "product.$Region.json"
 try { $cfgJson = Get-Content -Raw -Encoding UTF8 $Live | ConvertFrom-Json }
 catch {
   Write-Host ''
-  Write-Host "  product.json 不是合法的 JSON：$Live" -ForegroundColor Red
-  Write-Host '  这个文件可能损坏了。用最近一次备份恢复：'
+  Write-Host ($T.cw_live_bad + $Live) -ForegroundColor Red
+  Write-Host $T.cw_file_broken
   Write-Host "    Copy-Item (Get-ChildItem '$CliDir\product.json.bak-*' | Sort-Object Name -Descending | Select-Object -First 1).FullName '$Live' -Force"
   Write-Host ''
   exit 2
@@ -99,25 +112,25 @@ function Write-Ok($m)   { Write-Host "  [ok]   $m" -ForegroundColor Green }
 function Write-W($m)    { Write-Host "  [warn] $m" -ForegroundColor Yellow }
 
 Write-Host ''
-Write-Host "WorkBuddy 区域切换 → $Region" -ForegroundColor Cyan
+Write-Host ($T.cw_title + $Region) -ForegroundColor Cyan
 Write-Host "  app: $AppDir"
 Write-Host ''
 
 # ── 1. 进程必须退净 ───────────────────────────────────────────────────────
 $procs = Get-Process -Name 'WorkBuddyAI', 'WorkBuddy', 'workbuddy-editor-sdk-supervisor' -ErrorAction SilentlyContinue
 if ($procs) {
-  Write-Host "  WorkBuddy 还在运行（PID: $($procs.Id -join ', ')）。" -ForegroundColor Yellow
-  Write-Host '  请先完全退出 WorkBuddy，包括右下角托盘图标。' -ForegroundColor Yellow
-  Write-Host '  运行中改配置不会生效，而且退出时可能把旧值写回去。' -ForegroundColor Yellow
+  Write-Host ($T.cw_running_pid + ($procs.Id -join ', ') + ')') -ForegroundColor Yellow
+  Write-Host $T.cw_quit1 -ForegroundColor Yellow
+  Write-Host $T.cw_quit2 -ForegroundColor Yellow
   exit 1
 }
-Write-Ok 'WorkBuddy 进程已全部退出'
+Write-Ok $T.cw_procs_gone
 
 # ── 2. 配置档校验 ─────────────────────────────────────────────────────────
 if (-not (Test-Path $Profile)) {
   Write-Host ''
-  Write-Host "  缺少配置档：$Profile" -ForegroundColor Red
-  Write-Host '  先在本目录生成一次（只需一次）：'
+  Write-Host ($T.cw_no_profile + $Profile) -ForegroundColor Red
+  Write-Host $T.cw_gen_once
   Write-Host '    node build-profiles.mjs'
   Write-Host ''
   exit 2
@@ -126,43 +139,43 @@ if (-not (Test-Path $Profile)) {
 try { $json = Get-Content -Raw -Encoding UTF8 $Profile | ConvertFrom-Json }
 catch {
   Write-Host ''
-  Write-Host "  配置档不是合法的 JSON：$Profile" -ForegroundColor Red
-  Write-Host '  重新生成：node build-profiles.mjs'
+  Write-Host ($T.cw_bad_json + $Profile) -ForegroundColor Red
+  Write-Host $T.cw_regen
   Write-Host ''
   exit 2
 }
-Write-Ok "配置档有效（$([math]::Round((Get-Item $Profile).Length / 1KB)) KB）"
+Write-Ok ($T.cw_profile_ok_pre + [math]::Round((Get-Item $Profile).Length / 1KB) + $T.cw_profile_ok_post)
 
 $expect = if ($Region -eq 'cn') { 'https://www.workbuddy.cn' } else { 'https://www.workbuddy.ai' }
 if ($json.endpoint -ne $expect) {
   Write-Host ''
-  Write-Host "  配置档的区域对不上：$Profile" -ForegroundColor Red
-  Write-Host "  文件里 endpoint = $($json.endpoint)，这个区域的期望值是 $expect"
-  Write-Host '  配置档可能被改过或版本太旧，重新生成：node build-profiles.mjs'
+  Write-Host ($T.cw_region_bad + $Profile) -ForegroundColor Red
+  Write-Host ($T.cw_ep_file + $json.endpoint + $T.cw_ep_expect + $expect)
+  Write-Host $T.cw_stale
   Write-Host ''
   exit 2
 }
-Write-Ok "目标 endpoint = $($json.endpoint)"
+Write-Ok ($T.cw_target_ep + $json.endpoint)
 
 # ── 3. 备份 ───────────────────────────────────────────────────────────────
 $stamp  = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backup = Join-Path $CliDir "product.json.bak-$stamp"
 Copy-Item -LiteralPath $Live -Destination $backup -Force
-Write-Ok "已备份 → product.json.bak-$stamp"
+Write-Ok ($T.cw_backed + 'product.json.bak-' + $stamp)
 
 # ── 4. 原子替换（写 .tmp 再改名，中途中断不会留半截文件）─────────────────
 $tmp = "$Live.tmp"
 Copy-Item -LiteralPath $Profile -Destination $tmp -Force
 Move-Item -LiteralPath $tmp -Destination $Live -Force
-Write-Ok "已写入 product.$Region.json"
+Write-Ok ($T.cw_wrote + 'product.' + $Region + '.json')
 
 # ── 5. 清服务端下发缓存（否则首屏还显示对方区域的模型/功能）──────────────
 if (Test-Path $CacheDir) {
   $spill = Get-ChildItem -LiteralPath $CacheDir -Filter 'acc-product-config-v3-*.json' -ErrorAction SilentlyContinue
   if ($spill) {
     $spill | Remove-Item -Force
-    Write-Ok "已清 $($spill.Count) 个 acc-product-config 缓存"
-  } else { Write-Step '没有 acc-product-config 缓存需要清理' }
+    Write-Ok ($T.cw_cleared_pre + @($spill).Count + $T.cw_cleared_post)
+  } else { Write-Step $T.cw_no_cache }
 }
 
 # ── 6. 同步更新端点（更新域名跟随 endpoint 推导，不同步会打到旧域）──────
@@ -171,8 +184,8 @@ if (Test-Path $UpdateFile) {
   if ($cur -ne $expect) {
     [pscustomobject]@{ endpoint = $expect } | ConvertTo-Json -Compress | Set-Content -Encoding UTF8 -NoNewline $UpdateFile
     Write-Ok "update-endpoint.json  $cur → $expect"
-  } else { Write-Step "update-endpoint.json 已是 $expect" }
-} else { Write-Step 'update-endpoint.json 不存在（首次启动时会生成）' }
+  } else { Write-Step ($T.cw_ep_already + $expect) }
+} else { Write-Step $T.cw_ep_absent }
 
 # ── 7. 登录态 ─────────────────────────────────────────────────────────────
 Write-Host ''
@@ -182,15 +195,15 @@ if ($infos) {
   foreach ($f in $infos) {
     Write-Step ("{0,-34} {1,8} bytes   {2}" -f $f.Name, $f.Length, $f.LastWriteTime)
   }
-} else { Write-Step '（无）' }
+} else { Write-Step $T.cw_none }
 
 $wantedId = if ($Region -eq 'cn') { 'workbuddy-desktop' } else { 'workbuddy-desktop-ai' }
-if (Test-Path (Join-Path $AuthDir "$wantedId.info")) { Write-Ok "登录态存在：$wantedId" }
+if (Test-Path (Join-Path $AuthDir "$wantedId.info")) { Write-Ok ($T.cw_login_exists + $wantedId) }
 else { Write-W "no login for $wantedId -- sign in after launch" }
 
 # ── 8. 回读生效值 ─────────────────────────────────────────────────────────
 Write-Host ''
-Write-Host '  当前生效值：' -ForegroundColor Cyan
+Write-Host $T.cw_effective -ForegroundColor Cyan
 $now = Get-Content -Raw -Encoding UTF8 $Live | ConvertFrom-Json
 Write-Step ("productName            = {0}" -f $now.productName)
 Write-Step ("endpoint               = {0}" -f $now.endpoint)
@@ -203,5 +216,5 @@ Write-Step ("models                 = {0}" -f $now.models.Count)
 Write-Step ("tools / prompts        = {0} / {1}" -f $now.tools.Count, $now.prompts.Count)
 
 Write-Host ''
-Write-Host "  现在可以启动 WorkBuddy。回滚：把 $backup 复制回 product.json" -ForegroundColor Cyan
+Write-Host ($T.cw_done_pre + $backup + $T.cw_done_post) -ForegroundColor Cyan
 Write-Host ''

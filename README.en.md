@@ -125,6 +125,42 @@ Flipping the switches is not enough on its own: the phone finds the desktop thro
 
 After switching, "Settings → Device connections" in the app should offer the mobile connection toggle.
 
+## Interface language
+
+The first time you open the menu it asks which language you want, then remembers it in `lang.txt` next to the scripts (`.gitignore`d, so it never travels with the repo).
+
+```
+  ----------------------------------------------------------------
+              选择界面语言 / Choose your language
+  ----------------------------------------------------------------
+
+     [1]  中文
+     [2]  English
+
+  请选择 / Select [1]:
+```
+
+To change it later press **`L`** in the menu, or just delete `lang.txt` and you will be asked again.
+
+Override for a single command (does not touch `lang.txt`):
+
+```powershell
+.\switch.ps1 -Region cn -Lang en
+```
+
+Behaviour:
+
+| Situation | Result |
+|---|---|
+| `lang.txt` exists | whatever it says |
+| no `lang.txt`, launched from the menu | asks once, then writes the file |
+| no `lang.txt`, `switch.ps1` run directly | Chinese (a CLI call must not block on a prompt) |
+| explicit `-Lang zh/en` | applies to that one command only |
+
+The language only swaps UI strings — **not a single byte of `product.json` is affected**. Region switching and interface language are completely independent.
+
+---
+
 ## Known limitations
 
 1. **Runtime identity only.** Executable name, installer, shortcuts, Windows AppId, and protocol registration are fixed at install time. Not changed here, and not needed.

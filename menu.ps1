@@ -2,11 +2,56 @@
 param(
     # WorkBuddy 安装目录。留空则自动探测，或读环境变量 WORKBUDDY_HOME。
     [string]$AppDir,
+
+    # 界面语言：zh | en。留空则用首次选择保存的语言。
+    [string]$Lang,
+
     [switch]$SelfTest
 )
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding } catch { }
+
+# ── 界面语言：首次打开时询问一次，之后读同目录的 lang.txt ───────────────────
+. (Join-Path $PSScriptRoot 'locale.ps1')
+
+function Read-LangChoice {
+    Write-Host ''
+    Write-Host '  ----------------------------------------------------------------' -ForegroundColor DarkGray
+    Write-Host '              选择界面语言 / Choose your language' -ForegroundColor Cyan
+    Write-Host '  ----------------------------------------------------------------' -ForegroundColor DarkGray
+    Write-Host ''
+    Write-Host '     [1]  中文' -ForegroundColor Yellow
+    Write-Host '     [2]  English' -ForegroundColor Yellow
+    Write-Host ''
+    $a = Read-Host '  请选择 / Select [1]'
+    if ($null -eq $a) { return $null }
+    $a = $a.Trim().ToLower()
+    if ($a -eq '2' -or $a -eq 'en') { return 'en' }
+    return 'zh'
+}
+
+if ($Lang) {
+    $script:UiLang = if ($Lang -like 'en*') { 'en' } else { 'zh' }
+} else {
+    $script:UiLang = Get-SavedLang
+}
+if (-not $script:UiLang) {
+    if ($SelfTest) {
+        $script:UiLang = 'zh'
+    } else {
+        try { Clear-Host } catch { }
+        Write-Host ''
+        Write-Host '  ================================================================' -ForegroundColor DarkCyan
+        Write-Host '                  W o r k B u d d y   Region Switcher' -ForegroundColor Cyan
+        Write-Host '  ================================================================' -ForegroundColor DarkCyan
+        $pick = Read-LangChoice
+        if (-not $pick) { $pick = 'zh' }
+        $script:UiLang = $pick
+        [void](Save-Lang $pick)
+    }
+}
+$T = Get-UiText $script:UiLang
 
 function Find-AppDir {
     $cands = @()
@@ -26,19 +71,19 @@ function Find-AppDir {
 if (-not $AppDir) { $AppDir = Find-AppDir }
 if (-not $AppDir) {
     Write-Host ''
-    Write-Host '  未检测到 WorkBuddy 安装。' -ForegroundColor Red
+    Write-Host $T.no_install -ForegroundColor Red
     Write-Host ''
-    Write-Host '  已查找以下位置：'
+    Write-Host $T.searched
     foreach ($d in 'C', 'D', 'E', 'F') {
         foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { Write-Host "    ${d}:\$n" }
     }
     Write-Host ''
-    Write-Host '  如果你确认装过 WorkBuddy，可以改用命令行指定安装目录：' -ForegroundColor Yellow
-    Write-Host '    .\switch.ps1 -Region cn -AppDir "C:\Users\你的名字\AppData\Local\Programs\WorkBuddy"'
-    Write-Host '  或者先设环境变量 WORKBUDDY_HOME 再打开本菜单。'
-    Write-Host '  安装目录的特征：里面有 WorkBuddyAI.exe（或 WorkBuddy.exe）和 resources 文件夹。'
+    Write-Host $T.hint_appdir_menu -ForegroundColor Yellow
+    Write-Host $T.hint_usage
+    Write-Host $T.hint_env_menu
+    Write-Host $T.hint_sig
     Write-Host ''
-    Read-Host '  按回车退出' | Out-Null
+    Read-Host $T.enter_exit | Out-Null
     exit 2
 }
 
@@ -63,7 +108,7 @@ $Exe        = Join-Path $Root 'WorkBuddyAI.exe'
 if (-not (Test-Path $Exe)) { $Exe = Join-Path $Root 'WorkBuddy.exe' }
 $ProcNames  = @('WorkBuddyAI', 'WorkBuddy', 'workbuddy-editor-sdk-supervisor')
 
-$NameCn = @{ cn = '国内版'; ai = '国际版'; unknown = '未知'; missing = '文件缺失' }
+$NameCn = @{ cn = $T.r_cn; ai = $T.r_ai; unknown = $T.r_unknown; missing = $T.r_missing }
 $NameEn = @{ cn = 'CN'; ai = 'AI'; unknown = '???'; missing = 'MISSING' }
 $EpOf   = @{ cn = 'https://www.workbuddy.cn'; ai = 'https://www.workbuddy.ai' }
 
@@ -101,8 +146,8 @@ function Write-Rule([string]$Color = 'DarkGray') {
 function Show-Header {
     Write-Host ''
     Write-Host '  ================================================================' -ForegroundColor Cyan
-    Write-Host '                  W o r k B u d d y   区域切换器'                 -ForegroundColor Cyan
-    Write-Host '                  国内版  /  国际版   一键切换'                    -ForegroundColor DarkCyan
+    Write-Host $T.hdr_title                 -ForegroundColor Cyan
+    Write-Host $T.hdr_sub                    -ForegroundColor DarkCyan
     Write-Host '  ================================================================' -ForegroundColor Cyan
 }
 
@@ -118,52 +163,52 @@ function Show-Status {
         } catch { }
         $liveMod = (Get-Item -LiteralPath $Live).LastWriteTime.ToString('MM-dd HH:mm')
     }
-    $upd = '(未生成)'
+    $upd = $T.st_pending_full
     if (Test-Path -LiteralPath $UpdateFile) {
         try { $upd = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $UpdateFile | ConvertFrom-Json).endpoint } catch { }
     }
 
     Write-Host ''
     $color = if ($liveR -eq 'cn') { 'Yellow' } elseif ($liveR -eq 'ai') { 'Cyan' } else { 'Red' }
-    Write-Host '   当前区域 : ' -NoNewline
+    Write-Host $T.st_region -NoNewline
     Write-Host ("{0}  ({1})" -f $NameCn[$liveR], $(if ($EpOf[$liveR]) { $EpOf[$liveR] } else { '?' })) -ForegroundColor $color
 
-    Write-Host '   应用版本 : ' -NoNewline
-    Write-Host ("{0}   product.json 更新于 {1}" -f $(if ($liveVer) { $liveVer } else { '?' }), $(if ($liveMod) { $liveMod } else { '?' })) -ForegroundColor Gray
+    Write-Host $T.st_version -NoNewline
+    Write-Host ($T.st_ver_fmt -f $(if ($liveVer) { $liveVer } else { '?' }), $(if ($liveMod) { $liveMod } else { '?' })) -ForegroundColor Gray
 
-    Write-Host '   运行状态 : ' -NoNewline
+    Write-Host $T.st_running -NoNewline
     if ($procs.Count -gt 0) {
-        Write-Host ("运行中  ({0} 个进程)" -f $procs.Count) -ForegroundColor Green
+        Write-Host ($T.st_running_n -f $procs.Count) -ForegroundColor Green
     } else {
-        Write-Host '未运行' -ForegroundColor DarkGray
+        Write-Host $T.st_not_running -ForegroundColor DarkGray
     }
 
-    Write-Host '   登录态   : ' -NoNewline
+    Write-Host $T.st_auth -NoNewline
     $cnOk = Get-AuthState 'cn'; $aiOk = Get-AuthState 'ai'
-    Write-Host '国内 ' -NoNewline
-    if ($cnOk) { Write-Host '已登录' -NoNewline -ForegroundColor Green } else { Write-Host '未登录' -NoNewline -ForegroundColor DarkGray }
-    Write-Host '   国际 ' -NoNewline
-    if ($aiOk) { Write-Host '已登录' -ForegroundColor Green } else { Write-Host '未登录' -ForegroundColor DarkGray }
+    Write-Host $T.st_cn -NoNewline
+    if ($cnOk) { Write-Host $T.st_signed -NoNewline -ForegroundColor Green } else { Write-Host $T.st_unsigned -NoNewline -ForegroundColor DarkGray }
+    Write-Host $T.st_ai -NoNewline
+    if ($aiOk) { Write-Host $T.st_signed -ForegroundColor Green } else { Write-Host $T.st_unsigned -ForegroundColor DarkGray }
 
-    Write-Host '   更新端点 : ' -NoNewline
+    Write-Host $T.st_update -NoNewline
     $updOk = ($upd -match 'workbuddy\.(cn|ai)')
     $updSame = ($liveR -ne 'unknown') -and ($upd -eq $EpOf[$liveR])
     if (-not $updOk) {
-        Write-Host "$upd  (待生成)" -ForegroundColor DarkGray
+        Write-Host ($upd + $T.st_pending) -ForegroundColor DarkGray
     } elseif ($updSame) {
-        Write-Host "$upd  一致" -ForegroundColor Green
+        Write-Host ($upd + $T.st_match) -ForegroundColor Green
     } else {
-        Write-Host "$upd  与当前区域不一致，切换时会自动纠正" -ForegroundColor Yellow
+        Write-Host ($upd + $T.st_mismatch) -ForegroundColor Yellow
     }
 }
 
 function Show-Menu {
     Write-Rule
     Write-Host ''
-    Write-Host '     [1]  切换到  国内版   (www.workbuddy.cn)' -ForegroundColor Yellow
-    Write-Host '     [2]  切换到  国际版   (www.workbuddy.ai)' -ForegroundColor Cyan
+    Write-Host $T.m_cn -ForegroundColor Yellow
+    Write-Host $T.m_ai -ForegroundColor Cyan
     Write-Host ''
-    Write-Host '     [3]  查看详细状态       [R] 刷新       [Q] 退出' -ForegroundColor DarkGray
+    Write-Host $T.m_more -ForegroundColor DarkGray
     Write-Host ''
     Write-Rule
     Write-Host ''
@@ -214,29 +259,29 @@ function Start-AppDetached {
 
 function Invoke-Switch([string]$Target) {
     Write-Host ''
-    Write-Host ('  >> 准备切换到 ' + $NameCn[$Target]) -ForegroundColor White
+    Write-Host ($T.sw_preparing + $NameCn[$Target]) -ForegroundColor White
 
     $cur = Get-RegionOfPath $Live
     $profPath = Get-ProfilePath $Target
 
     # --- 防呆 1: 目标 profile 必须存在 ---
     if (-not (Test-Path -LiteralPath $profPath)) {
-        Write-Host ('  [X] 找不到配置档：' + $profPath) -ForegroundColor Red
-        Write-Host "      请先运行：node $ProfDir\build-profiles.mjs" -ForegroundColor Yellow
+        Write-Host ($T.sw_no_profile + $profPath) -ForegroundColor Red
+        Write-Host ('      ' + $T.pls_run + 'node ' + $ProfDir + '\build-profiles.mjs') -ForegroundColor Yellow
         return
     }
     $profR = Get-RegionOfPath $profPath
     if ($profR -ne $Target) {
-        Write-Host ('  [X] 配置档内容异常：期望 ' + $Target + '，实际 ' + $profR) -ForegroundColor Red
-        Write-Host '      请重新运行 build-profiles.mjs 生成' -ForegroundColor Yellow
+        Write-Host ($T.sw_profile_bad + $Target + $T.sw_actual + $profR) -ForegroundColor Red
+        Write-Host $T.sw_regen -ForegroundColor Yellow
         return
     }
 
     # --- 防呆 2: 已是目标区域 ---
     if ($cur -eq $Target) {
-        Write-Host ('  [!] 当前已经是 ' + $NameCn[$Target] + '，无需切换。') -ForegroundColor Yellow
-        $ans = Read-Host '      仍要强制重写一遍吗？(y/N)'
-        if ($ans -notmatch '^[yY]$') { Write-Host '      已取消。' -ForegroundColor DarkGray; return }
+        Write-Host ($T.sw_already + $NameCn[$Target] + $T.sw_no_need) -ForegroundColor Yellow
+        $ans = Read-Host $T.sw_force
+        if ($ans -notmatch '^[yY]$') { Write-Host $T.sw_cancelled -ForegroundColor DarkGray; return }
     }
 
     # --- 防呆 3: 版本一致性 ---
@@ -244,28 +289,28 @@ function Invoke-Switch([string]$Target) {
         $liveVer = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $Live | ConvertFrom-Json).genieVersion
         $profVer = [string](Get-Content -Raw -Encoding UTF8 -LiteralPath $profPath | ConvertFrom-Json).genieVersion
     } catch {
-        Write-Host '  [X] 读取版本号失败，product.json 可能损坏' -ForegroundColor Red
+        Write-Host $T.sw_ver_fail -ForegroundColor Red
         return
     }
     if ($liveVer -ne $profVer) {
-        Write-Host ('  [!] 版本不一致：已安装 ' + $liveVer + '，配置档 ' + $profVer) -ForegroundColor Yellow
-        Write-Host '      应用可能已升级。建议先运行 build-profiles.mjs 重新生成配置档。' -ForegroundColor Yellow
-        $ans = Read-Host '      仍要继续吗？(y/N)'
-        if ($ans -notmatch '^[yY]$') { Write-Host '      已取消，请先重新生成配置档。' -ForegroundColor DarkGray; return }
+        Write-Host ($T.sw_ver_mismatch + $liveVer + $T.sw_profile_is + $profVer) -ForegroundColor Yellow
+        Write-Host $T.sw_upgraded -ForegroundColor Yellow
+        $ans = Read-Host $T.sw_cont
+        if ($ans -notmatch '^[yY]$') { Write-Host $T.sw_cancel_regen -ForegroundColor DarkGray; return }
     }
 
     # --- 防呆 4: 进程必须退净 ---
     $procs = Get-RunningProcs
     if ($procs.Count -gt 0) {
-        Write-Host ('  [!] WorkBuddy 正在运行：' + (($procs | ForEach-Object { $_.ProcessName + '(' + $_.Id + ')' }) -join ', ')) -ForegroundColor Yellow
-        Write-Host '      product.json 在启动时读入内存，运行中改写不会生效，' -ForegroundColor Yellow
-        Write-Host '      而且退出时可能被内存里的旧值覆盖回去。' -ForegroundColor Yellow
+        Write-Host ($T.sw_running + (($procs | ForEach-Object { $_.ProcessName + '(' + $_.Id + ')' }) -join ', ')) -ForegroundColor Yellow
+        Write-Host $T.sw_mem1 -ForegroundColor Yellow
+        Write-Host $T.sw_mem2 -ForegroundColor Yellow
         Write-Host ''
-        Write-Host '      请先完全退出应用（含托盘图标右键 → 退出）。' -ForegroundColor White
-        Write-Host '      或者输入 K 由本程序强制结束进程（未保存的内容会丢失）。' -ForegroundColor DarkYellow
-        $ans = Read-Host '      强制结束并继续？(K=强制 / 其他=取消)'
+        Write-Host $T.sw_quit_app -ForegroundColor White
+        Write-Host $T.sw_or_k -ForegroundColor DarkYellow
+        $ans = Read-Host $T.sw_kill_prompt
         if ($ans -notmatch '^[kK]$') {
-            Write-Host '      已取消。请手动退出 WorkBuddy 后再来。' -ForegroundColor DarkGray
+            Write-Host $T.sw_cancel_manual -ForegroundColor DarkGray
             return
         }
         foreach ($p in $procs) {
@@ -274,19 +319,19 @@ function Invoke-Switch([string]$Target) {
         Start-Sleep -Seconds 3
         $left = Get-RunningProcs
         if ($left.Count -gt 0) {
-            Write-Host ('  [X] 仍有 ' + $left.Count + ' 个进程没退出，切换中止。') -ForegroundColor Red
-            Write-Host '      请用任务管理器结束，或重启后再试。' -ForegroundColor Yellow
+            Write-Host ($T.sw_still_left + $left.Count + $T.sw_left_exit) -ForegroundColor Red
+            Write-Host $T.sw_taskmgr -ForegroundColor Yellow
             return
         }
-        Write-Host '      进程已全部结束。' -ForegroundColor Green
+        Write-Host $T.sw_all_gone -ForegroundColor Green
     }
 
     # --- 防呆 5: 最终确认 ---
     Write-Host ''
-    Write-Host ('      即将把 ' + $NameCn[$cur] + ' 切换为 ' + $NameCn[$Target]) -ForegroundColor White
+    Write-Host ($T.sw_about + $NameCn[$cur] + $T.sw_to + $NameCn[$Target]) -ForegroundColor White
     Write-Host ('      endpoint : ' + $(if ($EpOf[$cur]) { $EpOf[$cur] } else { '?' }) + '  ->  ' + $EpOf[$Target]) -ForegroundColor Gray
-    $ans = Read-Host '      确认执行？(y/N)'
-    if ($ans -notmatch '^[yY]$') { Write-Host '      已取消。' -ForegroundColor DarkGray; return }
+    $ans = Read-Host $T.sw_confirm
+    if ($ans -notmatch '^[yY]$') { Write-Host $T.sw_cancelled -ForegroundColor DarkGray; return }
 
     # --- 执行 ---
     Write-Host ''
@@ -294,20 +339,20 @@ function Invoke-Switch([string]$Target) {
     $backup = Join-Path $CliDir ("product.json.bak-$stamp")
     try {
         Copy-Item -LiteralPath $Live -Destination $backup -Force
-        Write-Host ('  [ok]   已备份  -> ' + (Split-Path $backup -Leaf)) -ForegroundColor Green
+        Write-Host ($T.sw_backed + (Split-Path $backup -Leaf)) -ForegroundColor Green
     } catch {
-        Write-Host '  [X] 备份失败，为安全起见中止切换。' -ForegroundColor Red
+        Write-Host $T.sw_backup_fail -ForegroundColor Red
         Write-Host ('      ' + $_.Exception.Message) -ForegroundColor DarkRed
         return
     }
 
     try {
         Write-LiveFrom $profPath
-        Write-Host ('  [ok]   已写入  ' + (Split-Path $profPath -Leaf) + '  ->  product.json') -ForegroundColor Green
+        Write-Host ($T.sw_written + (Split-Path $profPath -Leaf) + '  ->  product.json') -ForegroundColor Green
     } catch {
-        Write-Host '  [X] 写入失败，正在还原备份…' -ForegroundColor Red
+        Write-Host $T.sw_write_fail -ForegroundColor Red
         Copy-Item -LiteralPath $backup -Destination $Live -Force
-        Write-Host '      已还原为切换前的状态。' -ForegroundColor Yellow
+        Write-Host $T.sw_restored -ForegroundColor Yellow
         return
     }
 
@@ -320,7 +365,7 @@ function Invoke-Switch([string]$Target) {
             $spill | Remove-Item -Force -ErrorAction SilentlyContinue
         }
     }
-    Write-Host ('  [ok]   清理远端配置缓存  ' + $cleared + ' 个') -ForegroundColor Green
+    Write-Host ($T.sw_cleared + $cleared + $T.sw_count_unit) -ForegroundColor Green
 
     # 纠正更新端点
     if (Test-Path -LiteralPath $UpdateFile) {
@@ -329,94 +374,94 @@ function Invoke-Switch([string]$Target) {
         if ($curEp -ne $EpOf[$Target]) {
             [pscustomobject]@{ endpoint = $EpOf[$Target] } | ConvertTo-Json -Compress |
                 Set-Content -Encoding UTF8 -NoNewline -LiteralPath $UpdateFile
-            Write-Host ('  [ok]   更新端点  ' + $curEp + '  ->  ' + $EpOf[$Target]) -ForegroundColor Green
+            Write-Host ($T.sw_upd_moved + $curEp + '  ->  ' + $EpOf[$Target]) -ForegroundColor Green
         } else {
-            Write-Host '  [ok]   更新端点已正确，未改动' -ForegroundColor Green
+            Write-Host $T.sw_upd_ok -ForegroundColor Green
         }
     } else {
-        Write-Host '  [ok]   更新端点文件不存在（首次启动时自动生成）' -ForegroundColor Green
+        Write-Host $T.sw_upd_missing -ForegroundColor Green
     }
 
     # --- 回读校验 ---
     $after = Get-RegionOfPath $Live
     if ($after -ne $Target) {
-        Write-Host ('  [X] 校验失败：写入后读到的是 ' + $NameCn[$after]) -ForegroundColor Red
-        Write-Host '      正在自动回滚…' -ForegroundColor Yellow
+        Write-Host ($T.sw_verify_fail + $NameCn[$after]) -ForegroundColor Red
+        Write-Host $T.sw_rolling -ForegroundColor Yellow
         Copy-Item -LiteralPath $backup -Destination $Live -Force
-        Write-Host '      已回滚到切换前状态。' -ForegroundColor Yellow
+        Write-Host $T.sw_rolled -ForegroundColor Yellow
         return
     }
-    Write-Host ('  [ok]   校验通过  当前 = ' + $NameCn[$after]) -ForegroundColor Green
+    Write-Host ($T.sw_verified + $NameCn[$after]) -ForegroundColor Green
 
     if (-not (Get-AuthState $Target)) {
         Write-Host ''
-        Write-Host ('  [!] ' + $NameCn[$Target] + ' 还没有登录态，启动后需要用' + $(if ($Target -eq 'cn') { '国内账号（微信 / QQ / 手机号）' } else { '国际账号（Google / 邮箱）' }) + '登录一次。') -ForegroundColor Yellow
-        Write-Host ('      另一边的登录态不受影响（' + $(if ($Target -eq 'cn') { 'workbuddy-desktop-ai.info' } else { 'workbuddy-desktop.info' }) + ' 保持原样）。') -ForegroundColor DarkGray
+        Write-Host ('  [!] ' + $NameCn[$Target] + $T.sw_no_login_pre + $(if ($Target -eq 'cn') { $T.sw_acct_cn } else { $T.sw_acct_ai }) + $T.sw_login_once) -ForegroundColor Yellow
+        Write-Host ($T.sw_other_pre + $(if ($Target -eq 'cn') { 'workbuddy-desktop-ai.info' } else { 'workbuddy-desktop.info' }) + $T.sw_other_post) -ForegroundColor DarkGray
     }
 
     Write-Host ''
-    $ans = Read-Host '  现在启动 WorkBuddy 吗？(Y/n)'
+    $ans = Read-Host $T.sw_launch_q
     if ($ans -notmatch '^[nN]$') {
-        Write-Host '  正在启动…' -NoNewline -ForegroundColor Gray
+        Write-Host $T.sw_launching -NoNewline -ForegroundColor Gray
         if (Start-AppDetached) {
             Write-Host '  ok' -ForegroundColor Green
             Write-Host ''
-            Write-Host '  已启动。它跑在独立进程里，不再挂在本窗口上。' -ForegroundColor Green
-            Write-Host '  现在随时可以关掉本窗口，WorkBuddy 不会被连带关闭。' -ForegroundColor DarkGray
+            Write-Host $T.sw_launched -ForegroundColor Green
+            Write-Host $T.sw_can_close -ForegroundColor DarkGray
             Write-Host ''
-            Read-Host '  按回车关闭本窗口'
+            Read-Host $T.sw_enter_close
             exit 0
         } else {
             Write-Host '  x' -ForegroundColor Red
             Write-Host ''
-            Write-Host '  [!] 6 秒内没等到 WorkBuddy 进程，可能是启动失败了。' -ForegroundColor Yellow
-            Write-Host ('      请手动双击：' + $Exe) -ForegroundColor Yellow
-            Write-Host '      切换本身已完成，重启应用即生效。' -ForegroundColor DarkGray
+            Write-Host $T.sw_timeout -ForegroundColor Yellow
+            Write-Host ($T.sw_dblclick + $Exe) -ForegroundColor Yellow
+            Write-Host $T.sw_switch_done -ForegroundColor DarkGray
         }
     } else {
         Write-Host '' 
-        Write-Host ('  稍后手动启动（请直接双击，不要从本窗口带起）：' + $Exe) -ForegroundColor DarkGray
+        Write-Host ($T.sw_later + $Exe) -ForegroundColor DarkGray
     }
     Write-Host ''
-    Write-Host '  回滚命令：' -NoNewline -ForegroundColor DarkGray
+    Write-Host $T.sw_rollback_cmd -NoNewline -ForegroundColor DarkGray
     Write-Host ("pwsh -File $ProfDir\switch.ps1 -Region " + $(if ($Target -eq 'cn') { 'ai' } else { 'cn' })) -ForegroundColor DarkGray
 }
 
 function Show-Detail {
     Write-Host ''
-    Write-Host '  ---- 详细状态 ----' -ForegroundColor Cyan
+    Write-Host $T.dt_title -ForegroundColor Cyan
     $liveR = Get-RegionOfPath $Live
     Write-Host ('  product.json      : ' + $Live)
-    Write-Host ('  当前区域           : ' + $NameCn[$liveR])
+    Write-Host ($T.dt_region + $NameCn[$liveR])
     if (Test-Path -LiteralPath $Live) {
         try {
             $j = Get-Content -Raw -Encoding UTF8 -LiteralPath $Live | ConvertFrom-Json
             Write-Host ('  endpoint          : ' + $j.endpoint)
-            Write-Host ('  isOversea         : ' + $(if ($null -eq $j.isOversea) { '(无此键 → 中文版)' } else { [string]$j.isOversea }))
+            Write-Host ('  isOversea         : ' + $(if ($null -eq $j.isOversea) { $T.dt_no_iso } else { [string]$j.isOversea }))
             Write-Host ('  authentication.id : ' + $j.authentication.id)
             Write-Host ('  dataFolderName    : ' + $j.dataFolderName)
             Write-Host ('  genieVersion      : ' + $j.genieVersion)
-            Write-Host ('  startupForceAutoU : ' + $(if ($null -eq $j.updates.startupForceAutoUpdate) { '(无此键 → 不会强制更新)' } else { [string]$j.updates.startupForceAutoUpdate }))
-            Write-Host ('  models            : ' + $j.models.Count + ' 个')
+            Write-Host ('  startupForceAutoU : ' + $(if ($null -eq $j.updates.startupForceAutoUpdate) { $T.dt_no_force } else { [string]$j.updates.startupForceAutoUpdate }))
+            Write-Host ('  models            : ' + $j.models.Count + $T.sw_count_unit)
         } catch {
-            Write-Host '  (解析失败)' -ForegroundColor Red
+            Write-Host $T.dt_parse_fail -ForegroundColor Red
         }
     }
     Write-Host ''
-    Write-Host '  配置档：' -ForegroundColor Cyan
+    Write-Host $T.dt_profiles -ForegroundColor Cyan
     foreach ($r in @('cn', 'ai')) {
         $p = Get-ProfilePath $r
         if (Test-Path -LiteralPath $p) {
             $sz = [math]::Round((Get-Item -LiteralPath $p).Length / 1KB)
             $rr = Get-RegionOfPath $p
-            $tag = if ($rr -eq $r) { 'ok' } else { '异常:' + $rr }
+            $tag = if ($rr -eq $r) { 'ok' } else { $T.dt_bad + $rr }
             Write-Host ('    product.{0}.json   {1,4} KB   {2}' -f $r, $sz, $tag) -ForegroundColor $(if ($rr -eq $r) { 'Gray' } else { 'Red' })
         } else {
-            Write-Host ('    product.{0}.json   缺失' -f $r) -ForegroundColor Red
+            Write-Host ($T.dt_missing_fmt -f $r) -ForegroundColor Red
         }
     }
     Write-Host ''
-    Write-Host '  备份文件（最近 5 个）：' -ForegroundColor Cyan
+    Write-Host $T.dt_backups -ForegroundColor Cyan
     $baks = Get-ChildItem -LiteralPath $CliDir -Filter 'product.json.bak-*' -ErrorAction SilentlyContinue |
         Sort-Object LastWriteTime -Descending | Select-Object -First 5
     if ($baks) {
@@ -425,10 +470,10 @@ function Show-Detail {
             Write-Host ('    {0}   {1}   {2}' -f $b.Name, $NameCn[$r], $b.LastWriteTime.ToString('MM-dd HH:mm')) -ForegroundColor DarkGray
         }
     } else {
-        Write-Host '    (无)' -ForegroundColor DarkGray
+        Write-Host $T.dt_none -ForegroundColor DarkGray
     }
     Write-Host ''
-    Read-Host '  按回车返回菜单'
+    Read-Host $T.dt_back
 }
 
 # ============ 自检模式 ============
@@ -441,16 +486,16 @@ if ($SelfTest) {
     Write-Host ('  auth.cn     = ' + (Get-AuthState 'cn'))
     Write-Host ('  auth.ai     = ' + (Get-AuthState 'ai'))
     Write-Host ('  exe         = ' + (Test-Path -LiteralPath $Exe))
-    Write-Host '  SKELETON OK（不执行任何写操作）'
+    Write-Host $T.mi_selftest_ok
     exit 0
 }
 
 # ============ 主循环 ============
 if (-not (Test-Path -LiteralPath $Live)) {
     Write-Host ''
-    Write-Host ('  [X] 找不到 ' + $Live) -ForegroundColor Red
-    Write-Host '      WorkBuddy 可能没装在这个路径。' -ForegroundColor Yellow
-    Read-Host '  按回车退出'
+    Write-Host ($T.mi_no_live + $Live) -ForegroundColor Red
+    Write-Host $T.mi_not_here -ForegroundColor Yellow
+    Read-Host $T.enter_exit
     exit 1
 }
 
@@ -459,20 +504,29 @@ while ($true) {
     Show-Header
     Show-Status
     Show-Menu
-    $key = Read-Host '  请选择'
-    if ($null -eq $key) { Write-Host ''; Write-Host '  输入结束，退出。' -ForegroundColor DarkGray; exit 0 }
+    $key = Read-Host $T.m_prompt
+    if ($null -eq $key) { Write-Host ''; Write-Host $T.mi_input_end -ForegroundColor DarkGray; exit 0 }
     $k = $key.Trim()
 
     switch -Regex ($k) {
-        '^1$' { Invoke-Switch 'cn'; Write-Host ''; Read-Host '  按回车返回菜单' }
-        '^2$' { Invoke-Switch 'ai'; Write-Host ''; Read-Host '  按回车返回菜单' }
+        '^1$' { Invoke-Switch 'cn'; Write-Host ''; Read-Host $T.dt_back }
+        '^2$' { Invoke-Switch 'ai'; Write-Host ''; Read-Host $T.dt_back }
         '^3$' { Show-Detail }
+        '^[lL]$' {
+            $nl = Read-LangChoice
+            if ($nl) {
+                [void](Save-Lang $nl)
+                $script:UiLang = $nl
+                $T = Get-UiText $nl
+            }
+            continue
+        }
         '^[rR]$' { }
-        '^[qQ]$' { Write-Host ''; Write-Host '  再见。' -ForegroundColor DarkGray; Write-Host ''; exit 0 }
+        '^[qQ]$' { Write-Host ''; Write-Host $T.mi_bye -ForegroundColor DarkGray; Write-Host ''; exit 0 }
         '^\s*$' { }
         default {
             Write-Host ''
-            Write-Host ('  [X] 无效输入：「' + $k + '」，只能输入 1、2、3、R、Q') -ForegroundColor Red
+            Write-Host ($T.mi_invalid + $k + $T.mi_invalid_tail) -ForegroundColor Red
             Start-Sleep -Milliseconds 900
         }
     }

@@ -14,6 +14,7 @@
 - `switch-menu.cmd` + `menu.ps1` —— 交互式菜单，六层防呆。
 - `doctor.mjs` —— 只读体检，覆盖区域自洽性、更新链、手机连接门控、登录态、备份卫生。
 - `tools/verify.mjs` —— 仓库自检：`.ps1` 的 BOM、`.mjs` 语法、入口脚本编码、硬编码路径、`.gitignore` 是否护住版权文件。
+- `locale.ps1` —— 界面文案表（148 个 key × 中英两套）。首次打开菜单时询问一次语言，存进 `lang.txt`（已 gitignore）；菜单内按 `L` 随时切换，`-Lang zh|en` 可对单条命令临时覆盖。`switch.ps1` 在没有 `lang.txt` 时默认中文，避免命令行阻塞在提问上。
 
 ### 已修复
 

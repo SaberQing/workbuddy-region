@@ -1,5 +1,7 @@
 # workbuddy-region
 
+**English** | [简体中文](README.md)
+
 Switch the WorkBuddy desktop app between its China and international regions by patching **a single file**.
 
 No second install. No re-downloaded runtime. About 380 KB per switch, and switching back costs the same.

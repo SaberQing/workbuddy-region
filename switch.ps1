@@ -26,6 +26,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$RealDrives = @(Get-PSDrive -PSProvider FileSystem | ForEach-Object { $_.Name })
 
 # ── 界面语言：读首次选择保存的 lang.txt，缺失时用中文 ───────────────────────
 . (Join-Path $PSScriptRoot 'locale.ps1')
@@ -38,32 +39,31 @@ if ($Lang) {
 $T = Get-UiText $script:UiLang
 
 # ── 定位安装目录 ───────────────────────────────────────────────────────────
-# WorkBuddy 5.12.x 把 resources/ 挪进了 versions/<ver>/，产品身份也从
-# WorkBuddyAI 换成了 WorkBuddy。两种布局都要认，目录名不写死。
+# 兼容扁平与 versions/<ver> 两种布局；只扫描真实存在的盘符。
 function Get-SearchRoots {
-  $r = @()
-  if ($env:WORKBUDDY_HOME) { $r += $env:WORKBUDDY_HOME }
+  $bases = @()
   foreach ($d in 'C', 'D', 'E', 'F') {
+    if ($RealDrives -notcontains $d) { continue }
     foreach ($n in 'WorkBuddyAI', 'WorkBuddy') {
-      $r += "${d}:\$n"
-      $r += "${d}:\Program Files\$n"
-      $r += "${d}:\Program Files (x86)\$n"
+      $bases += "${d}:\$n"
+      $bases += "${d}:\Program Files\$n"
+      $bases += "${d}:\Program Files (x86)\$n"
     }
-  }
-  if ($env:LOCALAPPDATA) {
-    foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { $r += (Join-Path $env:LOCALAPPDATA "Programs\$n") }
-  }
-  $bases = @('C:\', 'D:\', 'E:\', 'F:\')
-  foreach ($d in 'C', 'D', 'E', 'F') {
+    $bases += "${d}:\"
     $bases += "${d}:\Program Files"
     $bases += "${d}:\Program Files (x86)"
   }
-  if ($env:LOCALAPPDATA) { $bases += (Join-Path $env:LOCALAPPDATA 'Programs') }
-  foreach ($b in $bases) {
-    try {
-      foreach ($it in (Get-ChildItem -LiteralPath $b -Directory -Filter 'WorkBuddy*' -ErrorAction Stop)) { $r += $it.FullName }
-    } catch { }
+  if ($env:LOCALAPPDATA) {
+    foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { $bases += (Join-Path $env:LOCALAPPDATA "Programs\$n") }
+    $bases += (Join-Path $env:LOCALAPPDATA 'Programs')
   }
+  $r = @($bases)
+  foreach ($b in $bases) {
+    if (Test-Path -LiteralPath $b -PathType Container) {
+      foreach ($it in (Get-ChildItem -LiteralPath $b -Directory -Filter 'WorkBuddy*' -ErrorAction SilentlyContinue)) { $r += $it.FullName }
+    }
+  }
+  if ($env:WORKBUDDY_HOME) { $r += $env:WORKBUDDY_HOME }
   return @($r | Select-Object -Unique)
 }
 
@@ -72,20 +72,19 @@ function Get-ProductJsonUnder([string]$root) {
   $flat = Join-Path $root 'resources\app.asar.unpacked\cli\product.json'
   if (Test-Path -LiteralPath $flat) { $out += $flat }
   $vd = Join-Path $root 'versions'
-  if (Test-Path -LiteralPath $vd) {
-    try {
-      foreach ($v in (Get-ChildItem -LiteralPath $vd -Directory -ErrorAction Stop)) {
-        $q = Join-Path $v.FullName 'resources\app.asar.unpacked\cli\product.json'
-        if (Test-Path -LiteralPath $q) { $out += $q }
-      }
-    } catch { }
+  if (Test-Path -LiteralPath $vd -PathType Container) {
+    foreach ($v in (Get-ChildItem -LiteralPath $vd -Directory -ErrorAction SilentlyContinue)) {
+      $q = Join-Path $v.FullName 'resources\app.asar.unpacked\cli\product.json'
+      if (Test-Path -LiteralPath $q) { $out += $q }
+    }
   }
   return @($out)
 }
 
 function Get-VersionKey([string]$p) {
   $m = [regex]::Match($p, '(?i)[\\/]versions[\\/]([^\\/]+)[\\/]')
-  if ($m.Success) { try { return [version]$m.Groups[1].Value } catch { } }
+  $v = $null
+  if ($m.Success -and [version]::TryParse($m.Groups[1].Value, [ref]$v)) { return $v }
   return [version]'0.0.0'
 }
 
@@ -136,6 +135,7 @@ if (-not $AppDir) {
   Write-Host ''
   Write-Host $T.searched
   foreach ($d in 'C', 'D', 'E', 'F') {
+    if ($RealDrives -notcontains $d) { continue }
     foreach ($n in 'WorkBuddyAI', 'WorkBuddy') { Write-Host "    ${d}:\$n" }
   }
   Write-Host ''
@@ -273,10 +273,10 @@ Write-Ok ($T.cw_wrote + $Region + '.json')
 
 # ── 5. 清服务端下发缓存（否则首屏还显示对方区域的模型/功能）──────────────
 if (Test-Path $CacheDir) {
-  $spill = Get-ChildItem -LiteralPath $CacheDir -Filter 'acc-product-config-v3-*.json' -ErrorAction SilentlyContinue
-  if ($spill) {
-    $spill | Remove-Item -Force
-    Write-Ok ($T.cw_cleared_pre + @($spill).Count + $T.cw_cleared_post)
+  $spill = @(Get-ChildItem -LiteralPath $CacheDir -Filter 'acc-product-config-v3-*.json' -ErrorAction SilentlyContinue)
+  if ($spill.Count -gt 0) {
+    foreach ($f in $spill) { Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue }
+    Write-Ok ($T.cw_cleared_pre + $spill.Count + $T.cw_cleared_post)
   } else { Write-Step $T.cw_no_cache }
 }
 
